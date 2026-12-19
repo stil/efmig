@@ -3,6 +3,8 @@
 A small native app for macOS, Windows and Linux that makes working with Entity Framework Core migrations easier.
 Written in Rust with [egui](https://github.com/emilk/egui).
 
+For EF Core: 3-11.
+
 ![Main window](images/main.png)
 
 Why you should use it:
@@ -61,7 +63,7 @@ Scripts open in a window of their own:
 ```sh
 cargo run
 cargo test                                  # no .NET needed
-cargo test --test dotnet_ef -- --ignored    # against a real EF Core project
+DOTNET_ROLL_FORWARD=Major cargo test --test dotnet_ef -- --ignored    # against real EF Core projects, needs the .NET 11 SDK
 cargo build --release
 scripts/bundle-macos.sh target/release/efmig
 ```

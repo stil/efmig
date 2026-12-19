@@ -1,5 +1,8 @@
-//! Runs the actions against a real EF Core project. Needs the .NET 10 SDK and NuGet access:
-//! `cargo test --test dotnet_ef -- --ignored`
+//! Runs the actions against real EF Core projects, one per supported EF Core version. Needs NuGet
+//! access and the newest .NET SDK that the versions below target:
+//! `DOTNET_ROLL_FORWARD=Major cargo test --test dotnet_ef -- --ignored`
+//!
+//! Rolling forward runs the old versions on a newer runtime, so theirs need not be installed.
 
 use std::{
     cell::RefCell,
@@ -14,10 +17,71 @@ use efmig::{
     profile::Profile,
 };
 
-const CSPROJ: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
-  <ItemGroup><PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.1" /></ItemGroup>
-</Project>"#;
+#[derive(Clone, Copy)]
+struct Version {
+    major: u32,
+    ef_core: &'static str,
+    framework: &'static str,
+}
+
+impl Version {
+    const fn new(major: u32, ef_core: &'static str, framework: &'static str) -> Self {
+        Self {
+            major,
+            ef_core,
+            framework,
+        }
+    }
+
+    fn csproj(self) -> String {
+        // The SQLite library that EF Core 5 depends on has no build for Apple silicon.
+        let sqlite = if self.major == 5 {
+            r#"<PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.11" />"#
+        } else {
+            ""
+        };
+        format!(
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>{}</TargetFramework><LangVersion>latest</LangVersion></PropertyGroup>
+  <ItemGroup><PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="{}" />{sqlite}</ItemGroup>
+</Project>"#,
+            self.framework, self.ef_core
+        )
+    }
+}
+
+const V3: Version = Version::new(3, "3.1.32", "netcoreapp3.1");
+const V5: Version = Version::new(5, "5.0.17", "net5.0");
+const V6: Version = Version::new(6, "6.0.36", "net6.0");
+const V7: Version = Version::new(7, "7.0.20", "net7.0");
+const V8: Version = Version::new(8, "8.0.34", "net8.0");
+const V9: Version = Version::new(9, "9.0.23", "net9.0");
+const V10: Version = Version::new(10, "10.0.16", "net10.0");
+const V11: Version = Version::new(11, "11.0.1", "net11.0");
+
+/// Runs a test function once per version, each as a test of its own.
+macro_rules! for_versions {
+    ($test:ident: $($name:ident = $version:ident),+ $(,)?) => {
+        mod $test {
+            $(
+                #[test]
+                #[ignore = "needs the .NET SDK"]
+                fn $name() {
+                    super::$test(super::$version);
+                }
+            )+
+        }
+    };
+}
+
+for_versions!(the_whole_migration_lifecycle:
+    ef_core_3 = V3, ef_core_5 = V5, ef_core_6 = V6, ef_core_7 = V7,
+    ef_core_8 = V8, ef_core_9 = V9, ef_core_10 = V10, ef_core_11 = V11);
+
+// Compiled models are new in EF Core 6.
+for_versions!(generates_an_optimized_model:
+    ef_core_6 = V6, ef_core_7 = V7, ef_core_8 = V8,
+    ef_core_9 = V9, ef_core_10 = V10, ef_core_11 = V11);
 
 const CONTEXT: &str = r#"using Microsoft.EntityFrameworkCore;
 namespace Shop;
@@ -57,15 +121,18 @@ impl Run {
 
 impl Shop {
     /// The folder name has a space and an ampersand, which must survive MSBuild and `dotnet ef`.
-    fn new() -> Self {
+    fn new(version: Version) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("R&D shop");
         fs::create_dir(&project).unwrap();
-        fs::write(project.join("Shop.csproj"), CSPROJ).unwrap();
+        fs::write(project.join("Shop.csproj"), version.csproj()).unwrap();
         fs::write(project.join("Shop.cs"), CONTEXT).unwrap();
         let database = dir.path().join("shop.db");
         let profile = Profile {
             name: Some("Shop".into()),
+            dotnet_ef_version: Some(version.ef_core.into()),
+            ef_core_design_version: Some(version.ef_core.into()),
+            runtime_version: Some(version.framework.into()),
             db_context_csproj_path: Some(project.join("Shop.csproj").to_str().unwrap().into()),
             db_context_full_name: Some("Shop.ShopContext".into()),
             db_context_config_code: Some(format!(
@@ -128,10 +195,8 @@ fn create(name: &str) -> Action {
     Action::Create { name: name.into() }
 }
 
-#[test]
-#[ignore = "needs the .NET SDK"]
-fn the_whole_migration_lifecycle() {
-    let shop = Shop::new();
+fn the_whole_migration_lifecycle(version: Version) {
+    let shop = Shop::new(version);
 
     let run = shop.run(Action::Script(ScriptMode::ApplyLast));
     assert!(only_script(&run).sql.contains("No matching migrations"));
@@ -146,6 +211,10 @@ fn the_whole_migration_lifecycle() {
     );
     assert!(script.sql.contains("Zażółć gęślą"), "{}", script.sql);
     assert_eq!(shop.migrations().len(), 1);
+
+    let run = shop.run(Action::Script(ScriptMode::RollbackLast));
+    let sql = &only_script(&run).sql;
+    assert!(sql.contains("DROP TABLE \"Products\""), "{sql}");
 
     shop.add_member("public decimal Price { get; set; }");
     let run = shop.run(create("AddPrice"));
@@ -164,19 +233,30 @@ fn the_whole_migration_lifecycle() {
         .collect();
     assert_eq!(data.len(), 2, "{data:?}");
 
-    let run = shop.run(Action::Script(ScriptMode::Unapplied));
-    let sql = &only_script(&run).sql;
-    assert!(
-        sql.contains("CREATE TABLE \"Products\"") && sql.contains("\"Price\""),
-        "{sql}"
-    );
+    if version.major >= 5 {
+        let run = shop.run(Action::Script(ScriptMode::Unapplied));
+        let sql = &only_script(&run).sql;
+        assert!(
+            sql.contains("CREATE TABLE \"Products\"") && sql.contains("\"Price\""),
+            "{sql}"
+        );
 
-    let run = shop.run(Action::Script(ScriptMode::RollbackLast));
-    let sql = &only_script(&run).sql;
-    assert!(
-        sql.contains("DELETE FROM \"__EFMigrationsHistory\""),
-        "{sql}"
-    );
+        let run = shop.run(Action::Script(ScriptMode::RollbackLast));
+        let sql = &only_script(&run).sql;
+        assert!(
+            sql.contains("DELETE FROM \"__EFMigrationsHistory\""),
+            "{sql}"
+        );
+    } else {
+        // Older versions do not report which migrations are applied.
+        let run = shop.run(Action::Script(ScriptMode::Unapplied));
+        assert!(!run.succeeded());
+        assert!(
+            run.text().contains("EF Core is version 5 or newer"),
+            "{}",
+            run.text()
+        );
+    }
 
     let run = shop.run(Action::RecreateLast {
         name: "AddCost".into(),
@@ -191,10 +271,8 @@ fn the_whole_migration_lifecycle() {
     assert_eq!(shop.migrations().len(), 1);
 }
 
-#[test]
-#[ignore = "needs the .NET SDK"]
-fn generates_an_optimized_model() {
-    let shop = Shop::new();
+fn generates_an_optimized_model(version: Version) {
+    let shop = Shop::new(version);
     let run = shop.run(Action::Optimize);
     assert!(run.succeeded(), "{}", run.text());
     assert!(shop.dir.path().join("R&D shop/CompiledModels").is_dir());
@@ -203,7 +281,7 @@ fn generates_an_optimized_model() {
 #[test]
 #[ignore = "needs the .NET SDK"]
 fn recreating_stops_when_removing_fails() {
-    let shop = Shop::new();
+    let shop = Shop::new(V10);
     shop.add_member("this does not compile");
     let run = shop.run(Action::RecreateLast { name: "New".into() });
     assert!(!run.succeeded());
@@ -220,7 +298,7 @@ fn recreating_stops_when_removing_fails() {
 #[test]
 #[ignore = "needs the .NET SDK"]
 fn cancelling_stops_quickly_and_cleans_up() {
-    let shop = Shop::new();
+    let shop = Shop::new(V10);
     let cancel = CancelToken::default();
     let cancelled_at = RefCell::new(None);
     let run = shop.run_cancellable(Action::List, &cancel, |line| {
