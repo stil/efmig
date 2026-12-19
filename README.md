@@ -30,7 +30,7 @@ Click **New** and fill in the profile:
 | Target framework version | For example `net10.0` |
 | Migrations directory | Relative to the project that holds the DbContext. Defaults to `Migrations` |
 | DbContext .csproj path | The project that holds the DbContext |
-| DbContext fully qualified name | For example `MyApp.MyDbContext` |
+| DbContext fully qualified name | For example `MyApp.MyDbContext`. **…** builds the project and lists the ones in it |
 | Configuration mode | **Visual Builder** generates the code from connection details. **Custom Code** lets you write C# yourself, with `optionsBuilder` available |
 
 Custom code for MySQL, for example:

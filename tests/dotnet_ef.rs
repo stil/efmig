@@ -12,7 +12,7 @@ use std::{
 };
 
 use efmig::{
-    actions::{Action, Event, Level, Script, ScriptMode, execute},
+    actions::{Action, Event, Level, Script, ScriptMode, execute, list_contexts},
     process::CancelToken,
     profile::Profile,
 };
@@ -75,6 +75,10 @@ macro_rules! for_versions {
 }
 
 for_versions!(the_whole_migration_lifecycle:
+    ef_core_3 = V3, ef_core_5 = V5, ef_core_6 = V6, ef_core_7 = V7,
+    ef_core_8 = V8, ef_core_9 = V9, ef_core_10 = V10, ef_core_11 = V11);
+
+for_versions!(lists_contexts_to_pick_from:
     ef_core_3 = V3, ef_core_5 = V5, ef_core_6 = V6, ef_core_7 = V7,
     ef_core_8 = V8, ef_core_9 = V9, ef_core_10 = V10, ef_core_11 = V11);
 
@@ -269,6 +273,46 @@ fn the_whole_migration_lifecycle(version: Version) {
     let run = shop.run(Action::RemoveLast);
     assert!(run.succeeded(), "{}", run.text());
     assert_eq!(shop.migrations().len(), 1);
+}
+
+fn lists_contexts_to_pick_from(version: Version) {
+    let mut shop = Shop::new(version);
+    let code = r#"using Microsoft.EntityFrameworkCore;
+namespace Shop;
+public abstract class Base(DbContextOptions options) : DbContext(options) { }
+public class Outer
+{
+    public class Nested(DbContextOptions<Nested> options) : Base(options) { }
+}
+// public class Commented : DbContext { }"#;
+    fs::write(shop.dir.path().join("R&D shop/More.cs"), code).unwrap();
+    // Not known yet when listing, or wrong.
+    shop.profile.db_context_full_name = Some("Wrong".into());
+    let contexts = list_contexts(&shop.profile, &CancelToken::default()).unwrap();
+    assert_eq!(contexts, ["Shop.Outer+Nested", "Shop.ShopContext"]);
+
+    // The listed name works as it is, even for a nested class.
+    shop.profile.db_context_full_name = Some(contexts[0].clone());
+    let run = shop.run(create("First"));
+    assert!(run.succeeded(), "{}", run.text());
+}
+
+#[test]
+#[ignore = "needs the .NET SDK"]
+fn listing_contexts_reports_build_errors_once() {
+    let shop = Shop::new(V10);
+    shop.add_member("this does not compile");
+    let error = list_contexts(&shop.profile, &CancelToken::default()).unwrap_err();
+    assert!(error.contains("error CS"), "{error}");
+    assert!(
+        error.contains("'dotnet build --no-restore' failed"),
+        "{error}"
+    );
+    let mut lines: Vec<_> = error.lines().collect();
+    let count = lines.len();
+    lines.sort();
+    lines.dedup();
+    assert_eq!(lines.len(), count, "{error}");
 }
 
 fn generates_an_optimized_model(version: Version) {

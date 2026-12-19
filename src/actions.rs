@@ -1,6 +1,6 @@
 //! The actions offered in the sidebar, carried out with `dotnet ef` on a background thread.
 
-use std::{fmt, fs, path::PathBuf};
+use std::{cell::RefCell, fmt, fs, path::PathBuf};
 
 use serde::Deserialize;
 
@@ -104,6 +104,43 @@ fn failed(message: impl Into<String>) -> Error {
     Error::Failed(message.into())
 }
 
+fn required(value: &Option<String>, what: &str) -> Result {
+    match value.as_deref().map(str::trim) {
+        None | Some("") => Err(failed(format!(
+            "{what} cannot be empty. Edit the profile to set it."
+        ))),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Builds the project and returns the full names of the DbContexts in it. Uses only the project
+/// path and the versions from `profile`. The error includes what the build complained about.
+pub fn list_contexts(
+    profile: &Profile,
+    cancel: &CancelToken,
+) -> std::result::Result<Vec<String>, String> {
+    let profile = Profile {
+        db_context_full_name: None,
+        ..profile.clone()
+    };
+    let errors = RefCell::new(Vec::new());
+    let send = |event| {
+        if let Event::Log(Level::Error, line) = event {
+            let line = line.trim().to_owned();
+            // MSBuild repeats its errors in a summary.
+            if !line.is_empty() && !errors.borrow().contains(&line) {
+                errors.borrow_mut().push(line);
+            }
+        }
+    };
+    let result = Session::new(&profile, cancel, &send).and_then(|mut session| session.contexts());
+    result.map_err(|err| {
+        let mut errors = errors.take();
+        errors.push(err.to_string());
+        errors.join("\n")
+    })
+}
+
 /// Runs `action` to completion. `Event::Finished` is always the last event sent.
 pub fn execute(action: &Action, profile: &Profile, cancel: &CancelToken, send: &dyn Fn(Event)) {
     let log = |level, text: &str| send(Event::Log(level, text.to_owned()));
@@ -112,7 +149,9 @@ pub fn execute(action: &Action, profile: &Profile, cancel: &CancelToken, send: &
         &format!("Started operation: {}.", action.title()),
     );
 
-    let result = Session::new(profile, cancel, send).and_then(|mut session| {
+    let session = required(&profile.db_context_full_name, "DbContext full name")
+        .and_then(|()| Session::new(profile, cancel, send));
+    let result = session.and_then(|mut session| {
         let result = session.perform(action);
         if let Err(err) = session.helper.delete() {
             log(
@@ -149,13 +188,6 @@ struct Session<'a> {
 
 impl<'a> Session<'a> {
     fn new(profile: &'a Profile, cancel: &'a CancelToken, send: &'a dyn Fn(Event)) -> Result<Self> {
-        let required = |value: &Option<String>, what: &str| match value.as_deref().map(str::trim) {
-            None | Some("") => Err(failed(format!(
-                "{what} cannot be empty. Edit the profile to set it."
-            ))),
-            Some(_) => Ok(()),
-        };
-        required(&profile.db_context_full_name, "DbContext full name")?;
         required(&profile.db_context_csproj_path, "DbContext .csproj path")?;
 
         let dotnet = process::find_dotnet().ok_or_else(|| {
@@ -190,6 +222,16 @@ impl<'a> Session<'a> {
                 self.script(ScriptMode::ApplyLast)
             }
         }
+    }
+
+    fn contexts(&mut self) -> Result<Vec<String>> {
+        let mut json = String::new();
+        self.ef(&["dbcontext", "list", "--json"], Some(&mut json))?;
+        let contexts: Vec<Context> = serde_json::from_str(&json)
+            .map_err(|err| failed(format!("Could not read the DbContext list: {err}")))?;
+        let mut names: Vec<_> = contexts.into_iter().map(|c| c.full_name).collect();
+        names.sort();
+        Ok(names)
     }
 
     fn create(&mut self, name: &str) -> Result {
@@ -287,7 +329,10 @@ impl<'a> Session<'a> {
         let mut args = vec!["tool", "run", "dotnet-ef"];
         args.extend(command);
         args.extend(["-v", "--prefix-output", "--no-build"]);
-        args.extend(["--context", field(&self.profile.db_context_full_name)]);
+        let context = field(&self.profile.db_context_full_name);
+        if !context.is_empty() {
+            args.extend(["--context", context]);
+        }
         args.extend(["--project", field(&self.profile.db_context_csproj_path)]);
         args.extend(["--startup-project", &helper]);
 
@@ -356,6 +401,12 @@ fn classify(line: &str) -> (Level, &str) {
         .into_iter()
         .find_map(|(prefix, level)| Some((level, line.strip_prefix(prefix)?)))
         .unwrap_or((Level::Info, line))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Context {
+    full_name: String,
 }
 
 #[derive(Debug, Deserialize)]

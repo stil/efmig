@@ -65,12 +65,18 @@ fn csproj(profile: &Profile) -> String {
     )
 }
 
+/// Without a DbContext name there is no factory, which is enough to list the DbContexts.
 fn program(profile: &Profile) -> String {
     let context = profile
         .db_context_full_name
         .as_deref()
         .unwrap_or_default()
-        .trim();
+        .trim()
+        // `dotnet ef` writes nested classes like this, but C# does not.
+        .replace('+', ".");
+    if context.is_empty() {
+        return "class Program { static void Main() { } }\n".into();
+    }
     let configuration = profile
         .db_context_config_code
         .as_deref()
@@ -127,6 +133,17 @@ fn xml_escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_context_name_is_written_as_csharp() {
+        let mut profile = Profile {
+            db_context_full_name: Some("App.Outer+Db".into()),
+            ..Profile::default()
+        };
+        assert!(program(&profile).contains("return new App.Outer.Db(optionsBuilder.Options);"));
+        profile.db_context_full_name = None;
+        assert!(!program(&profile).contains("DesignTimeFactory"));
+    }
 
     #[test]
     fn writes_the_project_and_cleans_up() {
