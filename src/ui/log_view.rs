@@ -87,7 +87,7 @@ impl Lines for LogLines {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use eframe::egui::{Event, Key, pos2, vec2};
+    use eframe::egui::{Event, Key, epaint::Primitive, pos2, vec2};
     use egui_kittest::Harness;
 
     use super::*;
@@ -203,5 +203,29 @@ mod tests {
         };
         // Clicks closer to the edge go to macOS, which resizes the window.
         assert!([7.0, 10.0, 14.0].into_iter().all(moved));
+    }
+
+    /// Text to the left and right of the window must not be drawn.
+    #[test]
+    fn drawing_does_not_depend_on_line_length() {
+        let vertices = |columns| {
+            let mut log = LogView::default();
+            for _ in 0..50 {
+                log.push(Level::Info, &"x".repeat(columns));
+            }
+            let mut app = harness(log);
+            app.run();
+            let shapes = app.output().shapes.clone();
+            let meshes = app.ctx.tessellate(shapes, 1.0);
+            meshes
+                .iter()
+                .map(|clipped| match &clipped.primitive {
+                    Primitive::Mesh(mesh) => mesh.vertices.len(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+        };
+        let (short, long) = (vertices(500), vertices(20_000));
+        assert!(long < short * 2, "{short} vs {long}");
     }
 }

@@ -4,17 +4,19 @@
 //! egui's own label selection only knows about widgets that are on screen, so selection is
 //! handled here, in terms of line and column.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Key, Modifiers, Pos2, Rect,
     ScrollArea, Sense, Ui, Vec2,
-    epaint::text::{CharIndex, LayoutJob, cursor::CCursor},
+    epaint::text::LayoutJob,
     pos2,
     scroll_area::ScrollSource,
     style::{ScrollAnimation, ScrollStyle},
     vec2,
 };
+
+use super::line_layout::LineLayout;
 
 const PADDING: f32 = 12.0;
 /// macOS takes clicks on the outer few pixels for resizing the window, so this has to be wider.
@@ -62,6 +64,10 @@ pub struct LineView {
     selection: Option<Selection>,
     /// Widest line laid out so far. Covers glyphs wider than the monospace cell.
     widest: f32,
+    /// The lines that were on screen in the last frame.
+    layouts: HashMap<usize, LineLayout>,
+    /// What `layouts` depend on besides the text: font, scale, and whether the theme is dark.
+    style: Option<(FontId, f32, bool)>,
 }
 
 impl LineView {
@@ -106,10 +112,19 @@ impl LineView {
         let origin = rect.min + Vec2::splat(PADDING);
 
         let visible = visible_lines(viewport, row_height, lines.len());
-        let galleys: Vec<_> = visible
-            .clone()
-            .map(|line| ui.fonts_mut(|fonts| fonts.layout_job(lines.layout(line, &font))))
-            .collect();
+        let style = Some((font.clone(), ui.pixels_per_point(), ui.visuals().dark_mode));
+        if self.style != style {
+            self.style = style;
+            self.layouts.clear();
+        }
+        self.layouts.retain(|line, _| visible.contains(line));
+        for line in visible.clone() {
+            self.layouts
+                .entry(line)
+                .or_insert_with(|| LineLayout::new(ui, lines.layout(line, &font)));
+        }
+        // Not borrowed from `self`, which the input below changes.
+        let layouts = std::mem::take(&mut self.layouts);
 
         let position_at = |pos: Pos2| -> Position {
             let Some(last) = lines.len().checked_sub(1) else {
@@ -125,10 +140,8 @@ impl LineView {
             } else {
                 pos.x - origin.x
             };
-            let column = match line.checked_sub(visible.start).and_then(|i| galleys.get(i)) {
-                Some(galley) if x.is_finite() => {
-                    galley.cursor_from_pos(vec2(x, row_height / 2.0)).index.0
-                }
+            let column = match layouts.get(&line) {
+                Some(layout) if x.is_finite() => layout.column_at(ui, x),
                 _ if x <= 0.0 => 0,
                 _ => lines.text(line).chars().count(),
             };
@@ -137,18 +150,15 @@ impl LineView {
         self.handle_input(ui, &response, lines, row_height, position_at);
 
         let selection = self.selection.map(Selection::ordered);
-        for (line, galley) in visible.zip(galleys) {
-            self.widest = self.widest.max(galley.size().x);
+        let clip = ui.clip_rect();
+        for line in visible {
+            let layout = &layouts[&line];
+            self.widest = self.widest.max(layout.width());
             let top_left = origin + vec2(0.0, line as f32 * row_height);
             if let Some((start, end)) = selection
                 && (start.line..=end.line).contains(&line)
             {
-                let x_at = |column| {
-                    galley
-                        .pos_from_cursor(CCursor::new(CharIndex(column)))
-                        .min
-                        .x
-                };
+                let x_at = |column| layout.x_at(ui, column);
                 let left = if line == start.line {
                     x_at(start.column)
                 } else {
@@ -158,7 +168,7 @@ impl LineView {
                 let right = if line == end.line {
                     x_at(end.column)
                 } else {
-                    galley.size().x + char_width / 2.0
+                    layout.width() + char_width / 2.0
                 };
                 let highlight = Rect::from_min_max(
                     top_left + vec2(left, 0.0),
@@ -166,8 +176,13 @@ impl LineView {
                 );
                 ui.painter().rect_filled(highlight, 0.0, options.selection);
             }
-            ui.painter().galley(top_left, galley, Color32::WHITE);
+            let (left, right) = (clip.left() - top_left.x, clip.right() - top_left.x);
+            for (x, galley) in layout.visible(ui, left, right) {
+                ui.painter()
+                    .galley(top_left + vec2(x, 0.0), galley, Color32::WHITE);
+            }
         }
+        self.layouts = layouts;
     }
 
     fn handle_input(
@@ -430,7 +445,7 @@ mod tests {
                 anchor: position(from),
                 head: position(to),
             }),
-            widest: 0.0,
+            ..LineView::default()
         }
     }
 
