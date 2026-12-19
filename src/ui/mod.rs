@@ -4,6 +4,7 @@ mod connection_test;
 mod context_picker;
 mod fonts;
 mod highlight;
+mod line_layout;
 mod line_view;
 mod log_view;
 mod profile_editor;
