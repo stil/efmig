@@ -294,7 +294,7 @@ impl<'a> Session<'a> {
         self.run(&args, &description, &mut |stream, line| {
             let (level, text) = match stream {
                 Stream::Stdout => classify(&line),
-                Stream::Stderr => (Level::Error, line.as_str()),
+                Stream::Stderr => (build_output_level(stream, &line), line.as_str()),
             };
             match &mut data {
                 Some(data) if level == Level::Data => {

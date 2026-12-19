@@ -180,9 +180,9 @@ fn the_log_can_be_selected_and_copied() {
 #[test]
 #[ignore = "needs the .NET SDK and a demo profile"]
 fn screenshots_of_a_real_run() {
-    use eframe::egui::pos2;
     let config = std::env::var_os("EFMIG_DEMO_CONFIG").expect("EFMIG_DEMO_CONFIG is not set");
     let mut app = harness(Path::new(&config));
+    app.set_pixels_per_point(1.5);
     app.run();
     let name = names(Path::new(&config)).remove(0);
     select_profile(&mut app, &name);
@@ -192,12 +192,7 @@ fn screenshots_of_a_real_run() {
         std::thread::sleep(std::time::Duration::from_millis(16));
         app.step();
     }
-    app.run_steps(5);
-    app.drag_at(pos2(420.0, 600.0));
-    app.step();
-    app.hover_at(pos2(700.0, 650.0));
-    app.step();
-    app.drop_at(pos2(700.0, 650.0));
+    app.remove_cursor();
     app.run_steps(5);
     screenshot(&mut app, "run");
 }
