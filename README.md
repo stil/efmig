@@ -22,18 +22,20 @@ The .NET SDK that your project uses. efmig looks for `dotnet` on `PATH`, in `DOT
 
 Click **New** and fill in the profile:
 
+<img src="images/profile-settings.png" width="49%" alt="Profile editor after a successful connection test"> <img src="images/version-picker.png" width="49%" alt="Choosing a dotnet-ef version">
+
 | Field | Meaning |
 | --- | --- |
 | Profile name | Any label you like |
-| dotnet-ef version | A [published version](https://www.nuget.org/packages/dotnet-ef/) that matches your project. **…** lists them, fetched from nuget.org |
-| EntityFrameworkCore.Design version | A [published version](https://www.nuget.org/packages/Microsoft.EntityFrameworkCore.Design/) that matches your project. **…** lists them, fetched from nuget.org |
+| dotnet-ef version | A [published version](https://www.nuget.org/packages/dotnet-ef/), at least as new as the EF Core version of your project. **…** lists them, fetched from nuget.org, with a button for the latest release of each recent major version |
+| EntityFrameworkCore.Design version | A [published version](https://www.nuget.org/packages/Microsoft.EntityFrameworkCore.Design/) with the same major version as EF Core in your project. A newer one can break the database provider. **…** lists them too |
 | Target framework version | For example `net10.0` |
 | Migrations directory | Relative to the project that holds the DbContext. Defaults to `Migrations` |
 | DbContext .csproj path | The project that holds the DbContext |
-| DbContext fully qualified name | For example `MyApp.MyDbContext`. **…** builds the project and lists the ones in it |
+| DbContext fully qualified name | For example `MyApp.MyDbContext`. **…** builds the project and lists the DbContexts in it |
 | Configuration mode | **Visual Builder** generates the code from connection details. **Custom Code** lets you write C# yourself, with `optionsBuilder` available |
 
-**Test connection** builds the project and connects to the database with these settings, without changing anything in it.
+**Test connection** builds the project and connects to the database with these settings, without changing anything in it. If that fails, it shows the error from the build or the database.
 
 Custom code for MySQL, for example:
 
