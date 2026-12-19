@@ -7,14 +7,14 @@ use eframe::egui::{
     RichText, ScrollArea, TextBuffer, TextEdit, Ui, Vec2, ViewportBuilder, ViewportId, pos2,
 };
 
-use super::highlight;
+use super::{highlight, version_picker::VersionPicker};
 use crate::{
     codegen::{Connection, Provider},
     profile::Profile,
 };
 
-const DOTNET_EF_URL: &str = "https://www.nuget.org/packages/dotnet-ef/";
-const EF_DESIGN_URL: &str = "https://www.nuget.org/packages/Microsoft.EntityFrameworkCore.Design/";
+const DOTNET_EF: &str = "dotnet-ef";
+const EF_DESIGN: &str = "Microsoft.EntityFrameworkCore.Design";
 
 /// Fits the whole form.
 const SIZE: Vec2 = Vec2::new(660.0, 710.0);
@@ -37,7 +37,9 @@ pub struct ProfileEditor {
 
     name: String,
     dotnet_ef_version: String,
+    dotnet_ef_picker: VersionPicker,
     ef_core_design_version: String,
+    ef_core_design_picker: VersionPicker,
     runtime_version: String,
     migrations_dir: String,
     csproj_path: String,
@@ -74,7 +76,9 @@ impl ProfileEditor {
                 .collect(),
             name: text(&profile.name),
             dotnet_ef_version: text(&profile.dotnet_ef_version),
+            dotnet_ef_picker: VersionPicker::new(DOTNET_EF),
             ef_core_design_version: text(&profile.ef_core_design_version),
+            ef_core_design_picker: VersionPicker::new(EF_DESIGN),
             runtime_version: text(&profile.runtime_version),
             migrations_dir: text(&profile.migrations_dir),
             csproj_path: text(&profile.db_context_csproj_path),
@@ -147,18 +151,23 @@ impl ProfileEditor {
 
     fn form(&mut self, ui: &mut Ui) {
         text_row(ui, "Profile name", &mut self.name, "MyConnection1");
-        link_row(
+        version_row(
             ui,
             "dotnet-ef version",
-            DOTNET_EF_URL,
+            &mut self.dotnet_ef_picker,
             &mut self.dotnet_ef_version,
         );
-        link_row(
+        version_row(
             ui,
             "EntityFrameworkCore.Design version",
-            EF_DESIGN_URL,
+            &mut self.ef_core_design_picker,
             &mut self.ef_core_design_version,
         );
+        if majors_differ(&self.dotnet_ef_version, &self.ef_core_design_version) {
+            row(ui, "", |ui, _| {
+                ui.weak("These two have different major versions.");
+            });
+        }
         text_row(
             ui,
             "Target framework version",
@@ -398,10 +407,19 @@ fn text_row(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
     row(ui, label, |ui, label| text_field(ui, label, value, hint));
 }
 
-fn link_row(ui: &mut Ui, label: &str, url: &str, value: &mut String) {
-    link_label_row(ui, label, Some(url), |ui, label| {
-        text_field(ui, label, value, "10.0.1")
+fn version_row(ui: &mut Ui, label: &str, picker: &mut VersionPicker, value: &mut String) {
+    let url = format!("https://www.nuget.org/packages/{}/", picker.package());
+    link_label_row(ui, label, Some(&url), |ui, label| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            picker.show(ui, value);
+            text_field(ui, label, value, "10.0.1");
+        });
     });
+}
+
+fn majors_differ(a: &str, b: &str) -> bool {
+    let major = |version: &str| version.trim().split('.').next()?.parse::<u32>().ok();
+    matches!((major(a), major(b)), (Some(a), Some(b)) if a != b)
 }
 
 fn text_field(ui: &mut Ui, label: Id, value: &mut String, hint: &str) {
@@ -454,6 +472,13 @@ mod tests {
             code.starts_with("optionsBuilder.UseNpgsql(\"Host=localhost;"),
             "{code}"
         );
+    }
+
+    #[test]
+    fn compares_major_versions() {
+        assert!(majors_differ("9.0.1", "10.0.1"));
+        assert!(!majors_differ("10.0.0-rc.1", " 10.0.1"));
+        assert!(!majors_differ("", "10.0.1"));
     }
 
     #[test]

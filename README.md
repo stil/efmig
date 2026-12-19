@@ -25,8 +25,8 @@ Click **New** and fill in the profile:
 | Field | Meaning |
 | --- | --- |
 | Profile name | Any label you like |
-| dotnet-ef version | A [published version](https://www.nuget.org/packages/dotnet-ef/) that matches your project |
-| EntityFrameworkCore.Design version | A [published version](https://www.nuget.org/packages/Microsoft.EntityFrameworkCore.Design/) that matches your project |
+| dotnet-ef version | A [published version](https://www.nuget.org/packages/dotnet-ef/) that matches your project. **…** lists them, fetched from nuget.org |
+| EntityFrameworkCore.Design version | A [published version](https://www.nuget.org/packages/Microsoft.EntityFrameworkCore.Design/) that matches your project. **…** lists them, fetched from nuget.org |
 | Target framework version | For example `net10.0` |
 | Migrations directory | Relative to the project that holds the DbContext. Defaults to `Migrations` |
 | DbContext .csproj path | The project that holds the DbContext |

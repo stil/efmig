@@ -27,9 +27,19 @@ rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+ureq = { version = "3.6", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# The system's TLS where there is one, which is small and knows the certificates of company proxies.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies.ureq]
+version = "3.6"
+default-features = false
+features = ["rustls"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 egui-wgpu = { version = "0.38.1", default-features = false, features = ["macos-window-resize-jitter-fix"] }
