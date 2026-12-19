@@ -7,16 +7,18 @@
 use std::ops::Range;
 
 use eframe::egui::{
-    self, Color32, CursorIcon, EventFilter, FontId, Key, Modifiers, Pos2, Rect, ScrollArea, Sense,
-    Ui, Vec2,
+    self, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Key, Modifiers, Pos2, Rect,
+    ScrollArea, Sense, Ui, Vec2,
     epaint::text::{CharIndex, LayoutJob, cursor::CCursor},
     pos2,
     scroll_area::ScrollSource,
-    style::ScrollAnimation,
+    style::{ScrollAnimation, ScrollStyle},
     vec2,
 };
 
 const PADDING: f32 = 12.0;
+/// macOS takes clicks on the outer few pixels for resizing the window, so this has to be wider.
+const BAR_WIDTH: f32 = 15.0;
 
 pub trait Lines {
     fn len(&self) -> usize;
@@ -71,15 +73,18 @@ impl LineView {
     pub fn show(&mut self, ui: &mut Ui, lines: &dyn Lines, options: &Options) {
         ui.painter()
             .rect_filled(ui.available_rect_before_wrap(), 0.0, options.background);
-        ScrollArea::both()
-            .id_salt(options.name)
-            .auto_shrink(false)
-            .stick_to_bottom(options.follow_end)
-            // Dragging selects text instead.
-            .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL)
-            .show_viewport(ui, |ui, viewport| {
-                self.contents(ui, viewport, lines, options)
-            });
+        ui.scope(|ui| {
+            style_scroll_bars(ui, options.background);
+            ScrollArea::both()
+                .id_salt(options.name)
+                .auto_shrink(false)
+                .stick_to_bottom(options.follow_end)
+                // Dragging selects text instead.
+                .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL)
+                .show_viewport(ui, |ui, viewport| {
+                    self.contents(ui, viewport, lines, options)
+                });
+        });
     }
 
     fn contents(&mut self, ui: &mut Ui, viewport: Rect, lines: &dyn Lines, options: &Options) {
@@ -313,6 +318,37 @@ impl LineView {
             }
         }
         Some(selected)
+    }
+}
+
+/// Flat bars along the edges, in shades of the background.
+fn style_scroll_bars(ui: &mut Ui, background: Color32) {
+    ui.spacing_mut().scroll = ScrollStyle {
+        bar_width: BAR_WIDTH,
+        bar_inner_margin: 0.0,
+        handle_min_length: 2.0 * BAR_WIDTH,
+        ..ScrollStyle::solid()
+    };
+    // Darkens the edges, and the bars already show that there is more.
+    ui.spacing_mut().scroll.fade.strength = 0.0;
+
+    // Not the theme, because the log is dark in both.
+    let towards = if background.intensity() < 0.5 {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    let visuals = ui.visuals_mut();
+    let shade = |amount| background.lerp_to_gamma(towards, amount);
+    visuals.extreme_bg_color = shade(0.06);
+    let widgets = &mut visuals.widgets;
+    for (widget, amount) in [
+        (&mut widgets.inactive, 0.28),
+        (&mut widgets.hovered, 0.4),
+        (&mut widgets.active, 0.5),
+    ] {
+        widget.bg_fill = shade(amount);
+        widget.corner_radius = CornerRadius::ZERO;
     }
 }
 
