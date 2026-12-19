@@ -9,16 +9,47 @@ use tempfile::TempDir;
 
 use crate::profile::Profile;
 
+/// What the helper project does when it is run, rather than used by `dotnet ef`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Main {
+    /// Nothing. `dotnet ef` may run it too, so this is the one to use with that.
+    Idle,
+    /// Connects to the database, or writes why it cannot to stderr and fails.
+    Connect,
+}
+
+const CONNECT: &str = r#"
+            try
+            {
+                using (var context = new DesignTimeFactory().CreateDbContext(args))
+                {
+                    if (context.Database.ProviderName != "Microsoft.EntityFrameworkCore.Sqlite")
+                        context.Database.OpenConnection();
+                    // Opening the connection would create a missing file.
+                    else if (!context.Database.CanConnect())
+                        throw new Exception("Cannot open the database file. Check that it exists.");
+                }
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                // Not Console.Error, which uses the console's code page.
+                using (var error = new System.IO.StreamWriter(Console.OpenStandardError()))
+                    for (var e = exception; e != null; e = e.InnerException)
+                        error.WriteLine(e.Message);
+                return 1;
+            }"#;
+
 /// Deleted from disk when dropped. It contains the connection string, so it must not linger.
 pub struct HelperProject {
     dir: TempDir,
 }
 
 impl HelperProject {
-    pub fn create(profile: &Profile) -> io::Result<Self> {
+    pub fn create(profile: &Profile, main: Main) -> io::Result<Self> {
         let dir = tempfile::Builder::new().prefix("efmig-").tempdir()?;
         fs::write(dir.path().join("HelperProject.csproj"), csproj(profile))?;
-        fs::write(dir.path().join("Program.cs"), program(profile))?;
+        fs::write(dir.path().join("Program.cs"), program(profile, main))?;
         fs::create_dir(dir.path().join(".config"))?;
         fs::write(
             dir.path().join(".config").join("dotnet-tools.json"),
@@ -66,7 +97,7 @@ fn csproj(profile: &Profile) -> String {
 }
 
 /// Without a DbContext name there is no factory, which is enough to list the DbContexts.
-fn program(profile: &Profile) -> String {
+fn program(profile: &Profile, main: Main) -> String {
     let context = profile
         .db_context_full_name
         .as_deref()
@@ -81,6 +112,10 @@ fn program(profile: &Profile) -> String {
         .db_context_config_code
         .as_deref()
         .unwrap_or_default();
+    let main = match main {
+        Main::Idle => " return 0;",
+        Main::Connect => CONNECT,
+    };
     format!(
         r#"using System;
 using Microsoft.EntityFrameworkCore;
@@ -90,8 +125,8 @@ namespace Efmig
 {{
     class Program
     {{
-        static void Main(string[] args)
-        {{
+        static int Main(string[] args)
+        {{{main}
         }}
     }}
 
@@ -140,9 +175,12 @@ mod tests {
             db_context_full_name: Some("App.Outer+Db".into()),
             ..Profile::default()
         };
-        assert!(program(&profile).contains("return new App.Outer.Db(optionsBuilder.Options);"));
+        assert!(
+            program(&profile, Main::Idle)
+                .contains("return new App.Outer.Db(optionsBuilder.Options);")
+        );
         profile.db_context_full_name = None;
-        assert!(!program(&profile).contains("DesignTimeFactory"));
+        assert!(!program(&profile, Main::Idle).contains("DesignTimeFactory"));
     }
 
     #[test]
@@ -155,7 +193,7 @@ mod tests {
             dotnet_ef_version: Some("10.0.1".into()),
             ..Profile::default()
         };
-        let helper = HelperProject::create(&profile).unwrap();
+        let helper = HelperProject::create(&profile, Main::Idle).unwrap();
         let path = helper.path().to_owned();
         let read = |name: &str| fs::read_to_string(helper.file(name)).unwrap();
 

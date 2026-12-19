@@ -393,9 +393,9 @@ impl eframe::App for EfmigApp {
             job.cancel.cancel();
             job.thread
         });
-        let listing = self.editor.take().and_then(ProfileEditor::stop);
+        let editor = self.editor.take().map(ProfileEditor::stop);
         let deadline = Instant::now() + Duration::from_secs(6);
-        for thread in job.into_iter().chain(listing) {
+        for thread in job.into_iter().chain(editor.into_iter().flatten()) {
             while !thread.is_finished() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(20));
             }

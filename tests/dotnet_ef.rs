@@ -12,7 +12,7 @@ use std::{
 };
 
 use efmig::{
-    actions::{Action, Event, Level, Script, ScriptMode, execute, list_contexts},
+    actions::{Action, Event, Level, Script, ScriptMode, execute, list_contexts, test_connection},
     process::CancelToken,
     profile::Profile,
 };
@@ -79,6 +79,10 @@ for_versions!(the_whole_migration_lifecycle:
     ef_core_8 = V8, ef_core_9 = V9, ef_core_10 = V10, ef_core_11 = V11);
 
 for_versions!(lists_contexts_to_pick_from:
+    ef_core_3 = V3, ef_core_5 = V5, ef_core_6 = V6, ef_core_7 = V7,
+    ef_core_8 = V8, ef_core_9 = V9, ef_core_10 = V10, ef_core_11 = V11);
+
+for_versions!(tests_the_connection:
     ef_core_3 = V3, ef_core_5 = V5, ef_core_6 = V6, ef_core_7 = V7,
     ef_core_8 = V8, ef_core_9 = V9, ef_core_10 = V10, ef_core_11 = V11);
 
@@ -313,6 +317,78 @@ fn listing_contexts_reports_build_errors_once() {
     lines.sort();
     lines.dedup();
     assert_eq!(lines.len(), count, "{error}");
+}
+
+fn tests_the_connection(version: Version) {
+    let shop = Shop::new(version);
+    let database = shop.dir.path().join("shop.db");
+    let test = || test_connection(&shop.profile, &CancelToken::default());
+    assert_eq!(
+        test().unwrap_err(),
+        "Cannot open the database file. Check that it exists."
+    );
+    assert!(!database.exists(), "testing must not create it");
+    fs::write(&database, "").unwrap();
+    assert_eq!(test(), Ok(()));
+}
+
+#[test]
+#[ignore = "needs the .NET SDK"]
+fn testing_the_connection_says_what_is_wrong() {
+    let mut shop = Shop::new(V10);
+    let csproj = shop.dir.path().join("R&D shop/Shop.csproj");
+    let project = fs::read_to_string(&csproj).unwrap().replace(
+        "</ItemGroup>",
+        r#"<PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.0" /></ItemGroup>"#,
+    );
+    fs::write(&csproj, project).unwrap();
+    let mut test = |code: &str| {
+        shop.profile.db_context_config_code = Some(code.into());
+        test_connection(&shop.profile, &CancelToken::default()).unwrap_err()
+    };
+    let error = test("optionsBuilder.UseNpgsql(\"Host=127.0.0.1;Port=1;Password=hunter2\");");
+    assert!(
+        error.contains("Failed to connect to 127.0.0.1:1"),
+        "{error}"
+    );
+    assert!(!error.contains("hunter2"), "{error}");
+    let error = test("throw new Exception(\"Zażółć\", new Exception(\"inner\"));");
+    assert_eq!(error, "Zażółć\ninner");
+    let error = test("optionsBuilder.UseNothing();");
+    assert!(error.contains("error CS1061"), "{error}");
+}
+
+/// The MySQL provider for EF Core 9 does not work with EF Core 10.
+#[test]
+#[ignore = "needs the .NET SDK"]
+fn testing_the_connection_explains_a_version_mismatch() {
+    let mut shop = Shop::new(Version::new(9, V9.ef_core, V10.framework));
+    let csproj = shop.dir.path().join("R&D shop/Shop.csproj");
+    let project = fs::read_to_string(&csproj).unwrap().replace(
+        "</ItemGroup>",
+        r#"<PackageReference Include="Pomelo.EntityFrameworkCore.MySql" Version="9.0.0" /></ItemGroup>"#,
+    );
+    fs::write(&csproj, project).unwrap();
+    shop.profile.db_context_config_code = Some(
+        "optionsBuilder.UseMySql(\"server=127.0.0.1;port=1\", new MySqlServerVersion(\"8.0.0\"));"
+            .into(),
+    );
+    let test = |shop: &Shop| test_connection(&shop.profile, &CancelToken::default()).unwrap_err();
+    let error = test(&shop);
+    assert!(
+        error.contains("Unable to connect to any of the specified"),
+        "{error}"
+    );
+    assert!(!error.contains("do not fit together"), "{error}");
+
+    shop.profile.ef_core_design_version = Some(V10.ef_core.into());
+    let error = test(&shop);
+    assert!(error.contains("Method not found"), "{error}");
+    assert!(error.contains("do not fit together"), "{error}");
+    assert!(
+        error.contains("Pomelo.EntityFrameworkCore.MySql 9.0.0 requires"),
+        "{error}"
+    );
 }
 
 fn generates_an_optimized_model(version: Version) {

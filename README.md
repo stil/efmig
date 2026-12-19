@@ -33,6 +33,8 @@ Click **New** and fill in the profile:
 | DbContext fully qualified name | For example `MyApp.MyDbContext`. **…** builds the project and lists the ones in it |
 | Configuration mode | **Visual Builder** generates the code from connection details. **Custom Code** lets you write C# yourself, with `optionsBuilder` available |
 
+**Test connection** builds the project and connects to the database with these settings, without changing anything in it.
+
 Custom code for MySQL, for example:
 
 ```csharp

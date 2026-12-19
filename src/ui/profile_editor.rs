@@ -7,7 +7,10 @@ use eframe::egui::{
     RichText, ScrollArea, TextBuffer, TextEdit, Ui, Vec2, ViewportBuilder, ViewportId, pos2,
 };
 
-use super::{context_picker::ContextPicker, highlight, version_picker::VersionPicker};
+use super::{
+    connection_test::ConnectionTest, context_picker::ContextPicker, highlight,
+    version_picker::VersionPicker,
+};
 use crate::{
     codegen::{Connection, Provider},
     profile::Profile,
@@ -17,7 +20,7 @@ const DOTNET_EF: &str = "dotnet-ef";
 const EF_DESIGN: &str = "Microsoft.EntityFrameworkCore.Design";
 
 /// Fits the whole form.
-const SIZE: Vec2 = Vec2::new(660.0, 710.0);
+const SIZE: Vec2 = Vec2::new(660.0, 746.0);
 const LABEL_WIDTH: f32 = 230.0;
 const DANGER: Color32 = Color32::from_rgb(0xBD, 0x27, 0x1E);
 
@@ -45,6 +48,7 @@ pub struct ProfileEditor {
     csproj_path: String,
     context_name: String,
     context_picker: ContextPicker,
+    connection_test: ConnectionTest,
     config_code: String,
 
     use_visual_builder: bool,
@@ -85,6 +89,7 @@ impl ProfileEditor {
             csproj_path: text(&profile.db_context_csproj_path),
             context_name: text(&profile.db_context_full_name),
             context_picker: ContextPicker::default(),
+            connection_test: ConnectionTest::default(),
             config_code: text(&profile.db_context_config_code),
             use_visual_builder: profile.use_visual_builder,
             provider: profile
@@ -204,8 +209,12 @@ impl ProfileEditor {
         row(ui, "DbContext fully qualified name", |ui, label| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let project = self.project();
-                self.context_picker
-                    .show(ui, project, &mut self.context_name);
+                self.context_picker.show(
+                    ui,
+                    project,
+                    self.connection_test.is_running(),
+                    &mut self.context_name,
+                );
                 text_field(ui, label, &mut self.context_name, "MyApp.MyDbContext");
             });
         });
@@ -230,6 +239,16 @@ impl ProfileEditor {
                     .desired_width(f32::INFINITY),
             )
             .labelled_by(label.id);
+        }
+        row(ui, "", |ui, _| {
+            ui.vertical(|ui| {
+                let connection = self.connection();
+                let busy = self.context_picker.is_building();
+                self.connection_test.show(ui, connection, busy);
+            });
+        });
+        if self.use_visual_builder {
+            self.code_preview(ui);
         }
     }
 
@@ -267,7 +286,9 @@ impl ProfileEditor {
             text_row(ui, "Username", &mut self.username, "");
             text_row(ui, "Password", &mut self.password, "");
         }
+    }
 
+    fn code_preview(&self, ui: &mut Ui) {
         ui.add_space(4.0);
         ui.strong("Generated code preview");
         Frame::group(ui.style())
@@ -314,9 +335,10 @@ impl ProfileEditor {
         outcome
     }
 
-    /// Stops what runs in the background. The thread ends soon after.
-    pub fn stop(self) -> Option<JoinHandle<()>> {
-        self.context_picker.stop()
+    /// Stops what runs in the background. The threads end soon after.
+    pub fn stop(self) -> impl Iterator<Item = JoinHandle<()>> {
+        let listing = self.context_picker.stop();
+        listing.into_iter().chain(self.connection_test.stop())
     }
 
     /// What is needed to build the project, without any connection details.
@@ -328,6 +350,24 @@ impl ProfileEditor {
             runtime_version: trimmed(&self.runtime_version),
             db_context_csproj_path: trimmed(&self.csproj_path),
             ..Profile::default()
+        }
+    }
+
+    /// What is needed to connect to the database.
+    fn connection(&self) -> Profile {
+        Profile {
+            db_context_full_name: Some(self.context_name.trim().to_owned()),
+            db_context_config_code: Some(self.code()),
+            ..self.project()
+        }
+    }
+
+    /// The generated code or the custom one, whichever is chosen.
+    fn code(&self) -> String {
+        if self.use_visual_builder {
+            self.generated_code()
+        } else {
+            self.config_code.clone()
         }
     }
 
@@ -381,11 +421,7 @@ impl ProfileEditor {
             runtime_version: trimmed(&self.runtime_version),
             db_context_csproj_path: trimmed(&self.csproj_path),
             db_context_full_name: trimmed(&self.context_name),
-            db_context_config_code: Some(if self.use_visual_builder {
-                self.generated_code()
-            } else {
-                self.config_code.clone()
-            }),
+            db_context_config_code: Some(self.code()),
             migrations_dir: trimmed(&self.migrations_dir),
             use_visual_builder: self.use_visual_builder,
             database_provider: verbatim(self.provider.id()),
