@@ -50,6 +50,18 @@ pub fn is_prerelease(version: &str) -> bool {
     version.contains('-')
 }
 
+/// The newest stable version of each major version, newest first. Expects the order of [`versions`].
+pub fn latest_per_major(versions: &[String]) -> Vec<(&str, &str)> {
+    let mut latest: Vec<(&str, &str)> = Vec::new();
+    for version in versions.iter().filter(|v| !is_prerelease(v)) {
+        let major = version.split('.').next().unwrap_or(version);
+        if latest.last().is_none_or(|(last, _)| *last != major) {
+            latest.push((major, version));
+        }
+    }
+    latest
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,6 +72,15 @@ mod tests {
         assert_eq!(versions, ["10.0.0", "10.0.0-rc.1.2", "9.0.1"]);
         assert!(is_prerelease(&versions[1]) && !is_prerelease(&versions[0]));
         assert!(parse("<html>").is_err());
+    }
+
+    #[test]
+    fn finds_the_latest_of_each_major() {
+        let versions = ["11.0.0-rc.1", "10.1.0", "10.0.9", "9.0.2", "9.0.1"].map(str::to_owned);
+        assert_eq!(
+            latest_per_major(&versions),
+            [("10", "10.1.0"), ("9", "9.0.2")]
+        );
     }
 
     #[test]
