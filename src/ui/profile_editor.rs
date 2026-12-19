@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use eframe::egui::{
-    self, Button, Color32, ComboBox, Frame, Id, Key, Modal, RichText, ScrollArea, TextEdit, Ui,
+    self, Button, CentralPanel, Color32, ComboBox, Frame, Id, Key, Panel, Popup, Pos2, Rect,
+    RichText, ScrollArea, TextEdit, Ui, Vec2, ViewportBuilder, ViewportId, pos2,
 };
 
 use crate::{
@@ -14,7 +15,8 @@ use crate::{
 const DOTNET_EF_URL: &str = "https://www.nuget.org/packages/dotnet-ef/";
 const EF_DESIGN_URL: &str = "https://www.nuget.org/packages/Microsoft.EntityFrameworkCore.Design/";
 
-const WIDTH: f32 = 620.0;
+/// Fits the whole form.
+const SIZE: Vec2 = Vec2::new(660.0, 710.0);
 const LABEL_WIDTH: f32 = 230.0;
 const DANGER: Color32 = Color32::from_rgb(0xBD, 0x27, 0x1E);
 
@@ -27,6 +29,8 @@ pub enum Outcome {
 pub struct ProfileEditor {
     /// Position of the profile being edited, or `None` for a new one.
     pub index: Option<usize>,
+    /// Where the window opens. The system decides when this is not known.
+    position: Option<Pos2>,
     other_names: Vec<String>,
     original: Profile,
 
@@ -54,11 +58,13 @@ pub struct ProfileEditor {
 }
 
 impl ProfileEditor {
-    pub fn new(profiles: &[Profile], index: Option<usize>) -> Self {
+    pub fn new(profiles: &[Profile], index: Option<usize>, parent: Option<Rect>) -> Self {
         let profile = index.map_or_else(Profile::template, |i| profiles[i].clone());
         let text = |value: &Option<String>| value.clone().unwrap_or_default();
         Self {
             index,
+            position: parent
+                .map(|parent| pos2(parent.center().x - SIZE.x / 2.0, parent.top() + 24.0)),
             other_names: profiles
                 .iter()
                 .enumerate()
@@ -99,32 +105,43 @@ impl ProfileEditor {
         self.error = Some(error);
     }
 
+    /// The window the editor is shown in.
+    pub fn viewport_id() -> ViewportId {
+        ViewportId::from_hash_of("profile editor")
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Outcome> {
-        let max_height = ctx.content_rect().height() - 40.0;
-        let modal = Modal::new(Id::unique("profile editor")).show(ctx, |ui| {
-            ui.set_width(WIDTH);
-            ui.set_max_height(max_height);
-            ui.heading(if self.index.is_some() {
-                "Edit profile"
-            } else {
-                "Create new profile"
+        let title = match self.index {
+            Some(_) => "Edit profile",
+            None => "Create new profile",
+        };
+        let mut builder = ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size(SIZE)
+            .with_min_inner_size([520.0, 320.0])
+            .with_minimize_button(false);
+        if let Some(position) = self.position {
+            builder = builder.with_position(position);
+        }
+        ctx.show_viewport_immediate(Self::viewport_id(), builder, |ui, _class| {
+            // Checked first, because Escape also closes an open dropdown.
+            let popup_open = Popup::is_any_open(ui.ctx());
+            let mut outcome = None;
+            Panel::bottom("editor buttons")
+                .frame(Frame::side_top_panel(ui.style()).inner_margin(12.0))
+                .show(ui, |ui| outcome = self.buttons(ui));
+            CentralPanel::default()
+                .frame(Frame::central_panel(ui.style()).inner_margin(12.0))
+                .show(ui, |ui| {
+                    ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| self.form(ui));
+                });
+            let closed = ui.input(|i| {
+                i.viewport().close_requested() || (!popup_open && i.key_pressed(Key::Escape))
             });
-            ui.add_space(8.0);
-
-            // Leave room for the buttons, which stay in view.
-            ScrollArea::vertical()
-                .max_height(max_height - 110.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| self.form(ui));
-            ui.add_space(8.0);
-            self.buttons(ui)
-        });
-
-        // Not `should_close`: a stray click outside the form must not throw away the edits.
-        let escape = modal.is_top_modal
-            && !modal.any_popup_open
-            && ctx.input(|i| i.key_pressed(Key::Escape));
-        modal.inner.or(escape.then_some(Outcome::Cancel))
+            outcome.or(closed.then_some(Outcome::Cancel))
+        })
     }
 
     fn form(&mut self, ui: &mut Ui) {
@@ -410,7 +427,9 @@ mod tests {
             port: Some(99),
             ..Profile::default()
         }];
-        let saved = ProfileEditor::new(&profiles, Some(0)).to_profile().unwrap();
+        let saved = ProfileEditor::new(&profiles, Some(0), None)
+            .to_profile()
+            .unwrap();
         assert!(!saved.use_visual_builder);
         assert_eq!(saved.db_context_config_code.as_deref(), Some("// mine"));
         assert_eq!(saved.port, Some(99));
@@ -418,7 +437,7 @@ mod tests {
 
     #[test]
     fn the_visual_builder_writes_the_code() {
-        let mut editor = ProfileEditor::new(&[], None);
+        let mut editor = ProfileEditor::new(&[], None, None);
         editor.name = "New".into();
         editor.server = "localhost".into();
         editor.database = "db".into();
@@ -432,7 +451,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_input() {
-        let mut editor = ProfileEditor::new(&existing(), None);
+        let mut editor = ProfileEditor::new(&existing(), None, None);
         assert!(editor.to_profile().is_err(), "empty name");
         editor.name = "Two ".into();
         assert!(editor.to_profile().is_err(), "duplicate name");
@@ -443,7 +462,7 @@ mod tests {
         assert_eq!(editor.to_profile().unwrap().port, Some(5433));
 
         assert!(
-            ProfileEditor::new(&existing(), Some(1))
+            ProfileEditor::new(&existing(), Some(1), None)
                 .to_profile()
                 .is_ok()
         );

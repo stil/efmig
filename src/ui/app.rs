@@ -8,7 +8,7 @@ use std::{
 
 use eframe::egui::{
     self, Button, CentralPanel, ComboBox, Context, Frame, Label, Layout, OpenUrl, Panel, RichText,
-    TextEdit, Ui, vec2,
+    TextEdit, Ui, ViewportCommand, vec2,
 };
 
 use super::{
@@ -140,6 +140,7 @@ impl EfmigApp {
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
+        let editing = self.editor.is_some();
         ui.horizontal(|ui| {
             let label = ui.label("Profile:");
             let profiles = self.store.profiles();
@@ -148,7 +149,7 @@ impl EfmigApp {
                 None if profiles.is_empty() => "No profiles yet",
                 None => "Select a profile",
             };
-            ui.add_enabled_ui(!profiles.is_empty(), |ui| {
+            ui.add_enabled_ui(!profiles.is_empty() && !editing, |ui| {
                 ComboBox::from_id_salt("profile")
                     .width(320.0)
                     .selected_text(selected)
@@ -165,18 +166,26 @@ impl EfmigApp {
                     .labelled_by(label.id);
             });
             if ui
-                .add_enabled(self.selected.is_some(), Button::new("Edit"))
+                .add_enabled(self.selected.is_some() && !editing, Button::new("Edit"))
                 .on_hover_text("Edit profile")
                 .clicked()
             {
-                self.editor = Some(ProfileEditor::new(self.store.profiles(), self.selected));
+                self.editor = Some(ProfileEditor::new(
+                    self.store.profiles(),
+                    self.selected,
+                    window_rect(ui),
+                ));
             }
             if ui
-                .button("New")
+                .add_enabled(!editing, Button::new("New"))
                 .on_hover_text("Create new profile")
                 .clicked()
             {
-                self.editor = Some(ProfileEditor::new(self.store.profiles(), None));
+                self.editor = Some(ProfileEditor::new(
+                    self.store.profiles(),
+                    None,
+                    window_rect(ui),
+                ));
             }
 
             if let Some(job) = &self.job {
@@ -195,7 +204,7 @@ impl EfmigApp {
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
-        let ready = self.selected.is_some() && self.job.is_none();
+        let ready = self.selected.is_some() && self.job.is_none() && self.editor.is_none();
         let name = self.migration_name.trim().to_owned();
         let mut action = None;
 
@@ -275,6 +284,10 @@ impl EfmigApp {
         let Some(editor) = &mut self.editor else {
             return;
         };
+        // egui has no modal windows, so bring the editor back when the main window is clicked.
+        if !ctx.embed_viewports() && ctx.input(|i| i.pointer.any_pressed()) {
+            ctx.send_viewport_cmd_to(ProfileEditor::viewport_id(), ViewportCommand::Focus);
+        }
         let index = editor.index;
         let saved = match editor.show(ctx) {
             None => return,
@@ -296,6 +309,10 @@ impl EfmigApp {
             )),
         }
     }
+}
+
+fn window_rect(ui: &Ui) -> Option<egui::Rect> {
+    ui.input(|i| i.viewport().outer_rect)
 }
 
 impl eframe::App for EfmigApp {

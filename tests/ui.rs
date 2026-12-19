@@ -176,6 +176,28 @@ fn the_log_can_be_selected_and_copied() {
     assert_eq!(copied.as_deref(), Some("Command result will appear here."));
 }
 
+#[test]
+fn editing_a_profile_blocks_the_main_window() {
+    use egui_kittest::kittest::NodeT as _;
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("efmig.json");
+    store_with(&config, &["One"]);
+    let mut app = harness(&config);
+    app.run();
+    select_profile(&mut app, "One");
+    let blocked = |app: &Harness<'_, EfmigApp>| {
+        ["Edit", "New", "List migrations"]
+            .map(|label| app.get_by_label(label).accesskit_node().is_disabled())
+    };
+    assert_eq!(blocked(&app), [false; 3]);
+    app.get_by_label("Edit").click();
+    app.run();
+    assert_eq!(blocked(&app), [true; 3]);
+    app.get_by_label("Cancel").click();
+    app.run();
+    assert_eq!(blocked(&app), [false; 3]);
+}
+
 /// Needs the .NET SDK and a profile; run by hand with EFMIG_SCREENSHOTS and EFMIG_DEMO_CONFIG set.
 #[test]
 #[ignore = "needs the .NET SDK and a demo profile"]

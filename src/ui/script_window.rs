@@ -41,7 +41,9 @@ impl ScriptWindow {
             .with_inner_size([900.0, 640.0])
             .with_min_inner_size([420.0, 240.0]);
         ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
-            Panel::top("script toolbar").show(ui, |ui| self.toolbar(ui));
+            Panel::top("script toolbar")
+                .frame(Frame::side_top_panel(ui.style()).inner_margin(10.0))
+                .show(ui, |ui| self.toolbar(ui));
             CentralPanel::default()
                 .frame(Frame::NONE)
                 .show(ui, |ui| self.sql(ui));
@@ -50,7 +52,6 @@ impl ScriptWindow {
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
-        ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui.button("Copy all").clicked() {
                 ui.copy_text(self.script.sql.clone());
@@ -80,7 +81,6 @@ impl ScriptWindow {
                 ui.add(egui::Label::new(status).truncate());
             }
         });
-        ui.add_space(4.0);
     }
 
     fn sql(&mut self, ui: &mut Ui) {
