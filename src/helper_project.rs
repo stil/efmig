@@ -1,0 +1,152 @@
+//! The throwaway startup project that gives `dotnet ef` a design-time factory for the DbContext.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use tempfile::TempDir;
+
+use crate::profile::Profile;
+
+/// Deleted from disk when dropped. It contains the connection string, so it must not linger.
+pub struct HelperProject {
+    dir: TempDir,
+}
+
+impl HelperProject {
+    pub fn create(profile: &Profile) -> io::Result<Self> {
+        let dir = tempfile::Builder::new().prefix("efmig-").tempdir()?;
+        fs::write(dir.path().join("HelperProject.csproj"), csproj(profile))?;
+        fs::write(dir.path().join("Program.cs"), program(profile))?;
+        fs::create_dir(dir.path().join(".config"))?;
+        fs::write(
+            dir.path().join(".config").join("dotnet-tools.json"),
+            tool_manifest(profile),
+        )?;
+        Ok(Self { dir })
+    }
+
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub fn file(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Like dropping, but reports failure.
+    pub fn delete(self) -> io::Result<()> {
+        self.dir.close()
+    }
+}
+
+fn csproj(profile: &Profile) -> String {
+    let field = |value: &Option<String>| xml_escape(value.as_deref().unwrap_or_default().trim());
+    let framework = field(&profile.runtime_version);
+    let project = field(&profile.db_context_csproj_path);
+    let design = field(&profile.ef_core_design_version);
+    format!(
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <OutputType>exe</OutputType>
+        <TargetFramework>{framework}</TargetFramework>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="{project}"/>
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="{design}">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+    </ItemGroup>
+</Project>
+"#
+    )
+}
+
+fn program(profile: &Profile) -> String {
+    let context = profile
+        .db_context_full_name
+        .as_deref()
+        .unwrap_or_default()
+        .trim();
+    let configuration = profile
+        .db_context_config_code
+        .as_deref()
+        .unwrap_or_default();
+    format!(
+        r#"using System;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Design;
+
+namespace Efmig
+{{
+    class Program
+    {{
+        static void Main(string[] args)
+        {{
+        }}
+    }}
+
+    public class DesignTimeFactory : IDesignTimeDbContextFactory<{context}>
+    {{
+        public {context} CreateDbContext(string[] args)
+        {{
+            var optionsBuilder = new DbContextOptionsBuilder<{context}>();
+            {configuration}
+            return new {context}(optionsBuilder.Options);
+        }}
+    }}
+}}
+"#
+    )
+}
+
+fn tool_manifest(profile: &Profile) -> String {
+    let version = profile
+        .dotnet_ef_version
+        .as_deref()
+        .unwrap_or_default()
+        .trim();
+    let manifest = serde_json::json!({
+        "version": 1,
+        "isRoot": true,
+        "tools": { "dotnet-ef": { "version": version, "commands": ["dotnet-ef"] } },
+    });
+    format!("{manifest:#}")
+}
+
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_the_project_and_cleans_up() {
+        let profile = Profile {
+            db_context_csproj_path: Some("/src/R&D/App.csproj".into()),
+            db_context_full_name: Some("App.Db".into()),
+            db_context_config_code: Some("optionsBuilder.UseX();".into()),
+            runtime_version: Some("net10.0".into()),
+            dotnet_ef_version: Some("10.0.1".into()),
+            ..Profile::default()
+        };
+        let helper = HelperProject::create(&profile).unwrap();
+        let path = helper.path().to_owned();
+        let read = |name: &str| fs::read_to_string(helper.file(name)).unwrap();
+
+        assert!(read("HelperProject.csproj").contains(r#"Include="/src/R&amp;D/App.csproj""#));
+        assert!(read("Program.cs").contains("return new App.Db(optionsBuilder.Options);"));
+        assert!(read(".config/dotnet-tools.json").contains(r#""version": "10.0.1""#));
+
+        helper.delete().unwrap();
+        assert!(!path.exists());
+    }
+}

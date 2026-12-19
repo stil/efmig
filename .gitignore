@@ -1,5 +1,5 @@
-/.idea
-bin/
-obj/
+/target
 .DS_Store
-*.DotSettings.user
+/dist
+*.new.png
+*.diff.png

@@ -1,0 +1,451 @@
+//! The form for creating and editing profiles.
+
+use std::path::Path;
+
+use eframe::egui::{
+    self, Button, Color32, ComboBox, Frame, Id, Key, Modal, RichText, ScrollArea, TextEdit, Ui,
+};
+
+use crate::{
+    codegen::{Connection, Provider},
+    profile::Profile,
+};
+
+const DOTNET_EF_URL: &str = "https://www.nuget.org/packages/dotnet-ef/";
+const EF_DESIGN_URL: &str = "https://www.nuget.org/packages/Microsoft.EntityFrameworkCore.Design/";
+
+const WIDTH: f32 = 620.0;
+const LABEL_WIDTH: f32 = 230.0;
+const DANGER: Color32 = Color32::from_rgb(0xBD, 0x27, 0x1E);
+
+pub enum Outcome {
+    Save(Box<Profile>),
+    Delete,
+    Cancel,
+}
+
+pub struct ProfileEditor {
+    /// Position of the profile being edited, or `None` for a new one.
+    pub index: Option<usize>,
+    other_names: Vec<String>,
+    original: Profile,
+
+    name: String,
+    dotnet_ef_version: String,
+    ef_core_design_version: String,
+    runtime_version: String,
+    migrations_dir: String,
+    csproj_path: String,
+    context_name: String,
+    config_code: String,
+
+    use_visual_builder: bool,
+    provider: Provider,
+    use_connection_string: bool,
+    connection_string: String,
+    server: String,
+    port: String,
+    database: String,
+    username: String,
+    password: String,
+
+    error: Option<String>,
+    confirm_delete: bool,
+}
+
+impl ProfileEditor {
+    pub fn new(profiles: &[Profile], index: Option<usize>) -> Self {
+        let profile = index.map_or_else(Profile::template, |i| profiles[i].clone());
+        let text = |value: &Option<String>| value.clone().unwrap_or_default();
+        Self {
+            index,
+            other_names: profiles
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != index)
+                .map(|(_, p)| p.display_name().to_owned())
+                .collect(),
+            name: text(&profile.name),
+            dotnet_ef_version: text(&profile.dotnet_ef_version),
+            ef_core_design_version: text(&profile.ef_core_design_version),
+            runtime_version: text(&profile.runtime_version),
+            migrations_dir: text(&profile.migrations_dir),
+            csproj_path: text(&profile.db_context_csproj_path),
+            context_name: text(&profile.db_context_full_name),
+            config_code: text(&profile.db_context_config_code),
+            use_visual_builder: profile.use_visual_builder,
+            provider: profile
+                .database_provider
+                .as_deref()
+                .and_then(Provider::from_id)
+                .unwrap_or(Provider::PostgreSql),
+            use_connection_string: profile.use_connection_string_directly,
+            connection_string: text(&profile.connection_string),
+            server: text(&profile.server),
+            port: profile
+                .port
+                .map(|port| port.to_string())
+                .unwrap_or_default(),
+            database: text(&profile.database),
+            username: text(&profile.username),
+            password: text(&profile.password),
+            error: None,
+            confirm_delete: false,
+            original: profile,
+        }
+    }
+
+    pub fn set_error(&mut self, error: String) {
+        self.error = Some(error);
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<Outcome> {
+        let max_height = ctx.content_rect().height() - 40.0;
+        let modal = Modal::new(Id::unique("profile editor")).show(ctx, |ui| {
+            ui.set_width(WIDTH);
+            ui.set_max_height(max_height);
+            ui.heading(if self.index.is_some() {
+                "Edit profile"
+            } else {
+                "Create new profile"
+            });
+            ui.add_space(8.0);
+
+            // Leave room for the buttons, which stay in view.
+            ScrollArea::vertical()
+                .max_height(max_height - 110.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| self.form(ui));
+            ui.add_space(8.0);
+            self.buttons(ui)
+        });
+
+        // Not `should_close`: a stray click outside the form must not throw away the edits.
+        let escape = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input(|i| i.key_pressed(Key::Escape));
+        modal.inner.or(escape.then_some(Outcome::Cancel))
+    }
+
+    fn form(&mut self, ui: &mut Ui) {
+        text_row(ui, "Profile name", &mut self.name, "MyConnection1");
+        link_row(
+            ui,
+            "dotnet-ef version",
+            DOTNET_EF_URL,
+            &mut self.dotnet_ef_version,
+        );
+        link_row(
+            ui,
+            "EntityFrameworkCore.Design version",
+            EF_DESIGN_URL,
+            &mut self.ef_core_design_version,
+        );
+        text_row(
+            ui,
+            "Target framework version",
+            &mut self.runtime_version,
+            "net10.0",
+        );
+        text_row(
+            ui,
+            "Migrations directory",
+            &mut self.migrations_dir,
+            "Migrations",
+        );
+
+        row(ui, "DbContext .csproj path", |ui, label| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("…")
+                    .on_hover_text("Browse for the .csproj file")
+                    .clicked()
+                    && let Some(path) = self.pick_csproj()
+                {
+                    self.csproj_path = path;
+                }
+                ui.add(
+                    TextEdit::singleline(&mut self.csproj_path)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("/path/to/MyApp.csproj"),
+                )
+                .labelled_by(label);
+            });
+        });
+        text_row(
+            ui,
+            "DbContext fully qualified name",
+            &mut self.context_name,
+            "MyApp.MyDbContext",
+        );
+
+        row(ui, "Configuration mode", |ui, _| {
+            ui.radio_value(&mut self.use_visual_builder, true, "Visual Builder");
+            ui.radio_value(&mut self.use_visual_builder, false, "Custom Code");
+        });
+        if self.use_visual_builder {
+            self.visual_builder(ui);
+        } else {
+            let label = ui.label("DbContext configuration code");
+            ui.add(
+                TextEdit::multiline(&mut self.config_code)
+                    .code_editor()
+                    .desired_rows(8)
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label.id);
+        }
+    }
+
+    fn visual_builder(&mut self, ui: &mut Ui) {
+        row(ui, "Database provider", |ui, label| {
+            ComboBox::from_id_salt("provider")
+                .selected_text(self.provider.id())
+                .show_ui(ui, |ui| {
+                    for provider in Provider::ALL {
+                        ui.selectable_value(&mut self.provider, provider, provider.id());
+                    }
+                })
+                .response
+                .labelled_by(label);
+        });
+        row(ui, "", |ui, _| {
+            ui.checkbox(
+                &mut self.use_connection_string,
+                "Use connection string directly",
+            );
+        });
+        if self.use_connection_string {
+            text_row(
+                ui,
+                "Connection string",
+                &mut self.connection_string,
+                "Server=localhost;Database=mydb;...",
+            );
+        } else if self.provider == Provider::Sqlite {
+            text_row(ui, "Database file", &mut self.database, "/path/to/app.db");
+        } else {
+            text_row(ui, "Server/Host", &mut self.server, "localhost");
+            text_row(ui, "Port", &mut self.port, "Leave empty for default");
+            text_row(ui, "Database", &mut self.database, "");
+            text_row(ui, "Username", &mut self.username, "");
+            text_row(ui, "Password", &mut self.password, "");
+        }
+
+        ui.add_space(4.0);
+        ui.strong("Generated code preview");
+        Frame::group(ui.style())
+            .fill(ui.visuals().extreme_bg_color)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(RichText::new(self.generated_code()).monospace()).wrap());
+            });
+    }
+
+    fn buttons(&mut self, ui: &mut Ui) -> Option<Outcome> {
+        let mut outcome = None;
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        ui.horizontal(|ui| {
+            if self.index.is_some() {
+                let text = if self.confirm_delete {
+                    "Really delete?"
+                } else {
+                    "Delete profile"
+                };
+                let button = Button::new(RichText::new(text).color(Color32::WHITE)).fill(DANGER);
+                if ui.add(button).clicked() {
+                    if self.confirm_delete {
+                        outcome = Some(Outcome::Delete);
+                    }
+                    self.confirm_delete = true;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(RichText::new("Save").strong()).clicked() {
+                    match self.to_profile() {
+                        Ok(profile) => outcome = Some(Outcome::Save(Box::new(profile))),
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    outcome = Some(Outcome::Cancel);
+                }
+            });
+        });
+        outcome
+    }
+
+    fn pick_csproj(&self) -> Option<String> {
+        let mut dialog = rfd::FileDialog::new().add_filter("C# project", &["csproj"]);
+        if let Some(dir) = Path::new(&self.csproj_path)
+            .parent()
+            .filter(|dir| dir.is_dir())
+        {
+            dialog = dialog.set_directory(dir);
+        }
+        Some(dialog.pick_file()?.to_string_lossy().into_owned())
+    }
+
+    fn generated_code(&self) -> String {
+        Connection {
+            provider: self.provider,
+            connection_string: self
+                .use_connection_string
+                .then_some(self.connection_string.as_str()),
+            server: &self.server,
+            port: &self.port,
+            database: &self.database,
+            username: &self.username,
+            password: &self.password,
+        }
+        .code()
+    }
+
+    fn to_profile(&self) -> Result<Profile, String> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err("Enter a profile name.".into());
+        }
+        if self.other_names.iter().any(|other| other == name) {
+            return Err(format!("There already is a profile called '{name}'."));
+        }
+        let port = match self.port.trim() {
+            "" => None,
+            port => match port.parse::<u16>() {
+                Ok(port) => Some(i32::from(port)),
+                Err(_) => return Err("The port must be a number between 0 and 65535.".into()),
+            },
+        };
+        let trimmed = |value: &str| Some(value.trim().to_owned());
+        let verbatim = |value: &str| Some(value.to_owned());
+        Ok(Profile {
+            name: trimmed(name),
+            dotnet_ef_version: trimmed(&self.dotnet_ef_version),
+            ef_core_design_version: trimmed(&self.ef_core_design_version),
+            runtime_version: trimmed(&self.runtime_version),
+            db_context_csproj_path: trimmed(&self.csproj_path),
+            db_context_full_name: trimmed(&self.context_name),
+            db_context_config_code: Some(if self.use_visual_builder {
+                self.generated_code()
+            } else {
+                self.config_code.clone()
+            }),
+            migrations_dir: trimmed(&self.migrations_dir),
+            use_visual_builder: self.use_visual_builder,
+            database_provider: verbatim(self.provider.id()),
+            use_connection_string_directly: self.use_connection_string,
+            connection_string: verbatim(&self.connection_string),
+            server: verbatim(&self.server),
+            port,
+            database: verbatim(&self.database),
+            username: verbatim(&self.username),
+            password: verbatim(&self.password),
+            unknown: self.original.unknown.clone(),
+        })
+    }
+}
+
+/// A label on the left, and whatever `field` adds on the right.
+fn row(ui: &mut Ui, label: &str, field: impl FnOnce(&mut Ui, Id)) {
+    link_label_row(ui, label, None, field);
+}
+
+fn link_label_row(ui: &mut Ui, label: &str, url: Option<&str>, field: impl FnOnce(&mut Ui, Id)) {
+    ui.horizontal(|ui| {
+        let size = egui::vec2(LABEL_WIDTH, ui.spacing().interact_size.y);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        let label = ui
+            .allocate_ui_with_layout(size, layout, |ui| {
+                ui.set_min_width(LABEL_WIDTH);
+                let label = match url {
+                    Some(url) => ui.hyperlink_to(label, url).on_hover_text("Open on NuGet"),
+                    None => ui.label(label),
+                };
+                label.id
+            })
+            .inner;
+        field(ui, label);
+    });
+}
+
+fn text_row(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
+    row(ui, label, |ui, label| text_field(ui, label, value, hint));
+}
+
+fn link_row(ui: &mut Ui, label: &str, url: &str, value: &mut String) {
+    link_label_row(ui, label, Some(url), |ui, label| {
+        text_field(ui, label, value, "10.0.1")
+    });
+}
+
+fn text_field(ui: &mut Ui, label: Id, value: &mut String, hint: &str) {
+    ui.add(
+        TextEdit::singleline(value)
+            .desired_width(f32::INFINITY)
+            .hint_text(hint),
+    )
+    .labelled_by(label);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn existing() -> Vec<Profile> {
+        ["One", "Two"]
+            .map(|name| Profile {
+                name: Some(name.into()),
+                ..Profile::template()
+            })
+            .to_vec()
+    }
+
+    #[test]
+    fn saving_unchanged_custom_code_keeps_it() {
+        let profiles = [Profile {
+            name: Some("Old".into()),
+            db_context_config_code: Some("// mine".into()),
+            port: Some(99),
+            ..Profile::default()
+        }];
+        let saved = ProfileEditor::new(&profiles, Some(0)).to_profile().unwrap();
+        assert!(!saved.use_visual_builder);
+        assert_eq!(saved.db_context_config_code.as_deref(), Some("// mine"));
+        assert_eq!(saved.port, Some(99));
+    }
+
+    #[test]
+    fn the_visual_builder_writes_the_code() {
+        let mut editor = ProfileEditor::new(&[], None);
+        editor.name = "New".into();
+        editor.server = "localhost".into();
+        editor.database = "db".into();
+        let saved = editor.to_profile().unwrap();
+        let code = saved.db_context_config_code.unwrap();
+        assert!(
+            code.starts_with("optionsBuilder.UseNpgsql(\"Host=localhost;"),
+            "{code}"
+        );
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        let mut editor = ProfileEditor::new(&existing(), None);
+        assert!(editor.to_profile().is_err(), "empty name");
+        editor.name = "Two ".into();
+        assert!(editor.to_profile().is_err(), "duplicate name");
+        editor.name = "Three".into();
+        editor.port = "abc".into();
+        assert!(editor.to_profile().is_err(), "bad port");
+        editor.port = " 5433 ".into();
+        assert_eq!(editor.to_profile().unwrap().port, Some(5433));
+
+        assert!(
+            ProfileEditor::new(&existing(), Some(1))
+                .to_profile()
+                .is_ok()
+        );
+    }
+}
