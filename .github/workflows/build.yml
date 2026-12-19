@@ -2,6 +2,7 @@ name: build
 on:
   push:
     branches: [master]
+    tags: ["v*"]
   pull_request:
     branches: [master]
 
@@ -26,6 +27,10 @@ jobs:
       RUSTFLAGS: ${{ startsWith(matrix.name, 'win-') && '-C target-feature=+crt-static' || '' }}
     steps:
       - uses: actions/checkout@v4
+      - if: github.ref_type == 'tag'
+        name: Check that the tag matches the version in Cargo.toml
+        shell: bash
+        run: tr -d '\r' < Cargo.toml | grep -Fx "version = \"${GITHUB_REF_NAME#v}\""
       - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - if: runner.os == 'macOS'

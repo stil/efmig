@@ -26,6 +26,7 @@ use crate::{
 };
 
 const PROJECT_URL: &str = "https://github.com/stil/efmig";
+const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 const SIDEBAR_WIDTH: f32 = 270.0;
 
 pub struct EfmigApp {
@@ -220,14 +221,17 @@ impl EfmigApp {
             .show_separator_line(false)
             .frame(Frame::NONE)
             .show(ui, |ui| {
-                let icon = RichText::new(egui::special_emojis::GITHUB.to_string()).size(22.0);
-                if ui
-                    .add(Button::new(icon).frame(false))
-                    .on_hover_text(PROJECT_URL)
-                    .clicked()
-                {
-                    ui.open_url(OpenUrl::new_tab(PROJECT_URL));
-                }
+                ui.horizontal(|ui| {
+                    let icon = RichText::new(egui::special_emojis::GITHUB.to_string()).size(22.0);
+                    if ui
+                        .add(Button::new(icon).frame(false))
+                        .on_hover_text(PROJECT_URL)
+                        .clicked()
+                    {
+                        ui.open_url(OpenUrl::new_tab(PROJECT_URL));
+                    }
+                    ui.weak(VERSION);
+                });
             });
 
         let mut button = |ui: &mut Ui, text: &str, enabled: bool, make: &dyn Fn() -> Action| {
