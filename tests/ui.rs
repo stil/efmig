@@ -59,6 +59,7 @@ fn creates_edits_and_deletes_a_profile() {
     let mut app = harness(&config);
     app.run();
     screenshot(&mut app, "start");
+    app.get_by_label(concat!("v", env!("CARGO_PKG_VERSION")));
 
     app.get_by_label("New").click();
     app.run();
