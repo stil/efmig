@@ -130,7 +130,7 @@ impl ProfileStore {
             fs::copy(&self.path, self.path.with_extension("json.bak"))?;
         }
         let previous = std::mem::replace(&mut self.root.profiles, profiles);
-        if let Err(err) = write(&self.path, &self.root) {
+        if let Err(err) = write_json(&self.path, &self.root) {
             self.root.profiles = previous;
             return Err(err);
         }
@@ -145,7 +145,8 @@ fn read(path: &Path) -> io::Result<Root> {
 }
 
 /// Writes through a temporary file, so a crash cannot leave a half-written configuration behind.
-fn write(path: &Path, root: &Root) -> io::Result<()> {
+/// On Unix, only the user can read a file that did not exist before.
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     // Follow symlinks: people keep dotfiles in a repository.
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let dir = target
@@ -153,7 +154,7 @@ fn write(path: &Path, root: &Root) -> io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(&mut file, root)?;
+    serde_json::to_writer_pretty(&mut file, value)?;
     if let Ok(metadata) = fs::metadata(&target) {
         file.as_file().set_permissions(metadata.permissions())?;
     }

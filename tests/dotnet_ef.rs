@@ -12,7 +12,9 @@ use std::{
 };
 
 use efmig::{
-    actions::{Action, Event, Level, Script, ScriptMode, execute, list_contexts, test_connection},
+    actions::{
+        Action, Event, Level, Outcome, Script, ScriptMode, execute, list_contexts, test_connection,
+    },
     process::CancelToken,
     profile::Profile,
 };
@@ -110,6 +112,7 @@ struct Shop {
 struct Run {
     log: Vec<(Level, String)>,
     scripts: Vec<Script>,
+    outcome: Option<Outcome>,
 }
 
 impl Run {
@@ -121,9 +124,7 @@ impl Run {
     }
 
     fn succeeded(&self) -> bool {
-        self.log
-            .last()
-            .is_some_and(|(_, line)| line == "Finished operation.")
+        self.outcome == Some(Outcome::Succeeded)
     }
 }
 
@@ -164,7 +165,7 @@ impl Shop {
                 run.borrow_mut().log.push((level, line));
             }
             Event::Script(script) => run.borrow_mut().scripts.push(script),
-            Event::Finished => {}
+            Event::Finished(outcome) => run.borrow_mut().outcome = Some(outcome),
         });
         run.into_inner()
     }
