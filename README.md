@@ -11,6 +11,7 @@ Why you should use it:
 * No need to remember the `dotnet ef` syntax for creating and removing migrations and generating scripts.
 * Your project does not need a reference to `Microsoft.EntityFrameworkCore.Design`.
 * Your project does not need `IDesignTimeDbContextFactory<TDbContext>` implementations.
+* AI agents can use it too, over [MCP](#use-from-ai-agents), while you watch.
 
 **Important**: this tool **does not** apply migrations to your database. Generate a script, review it, and run it in the database client of your choice.
 
@@ -64,7 +65,15 @@ Scripts open in a window of their own:
 
 ## Use from AI agents
 
-efmig has an [MCP](https://modelcontextprotocol.io) server, which lets agents such as Claude Code run the actions above. It is off by default. To turn it on, click **MCP: off** at the bottom left, tick **Let agents use efmig**, and copy the command or JSON that sets up your agent.
+efmig has an [MCP](https://modelcontextprotocol.io) server, which lets agents such as Claude Code run the actions above. It is off by default. To set it up:
+
+1. Click **MCP: off** at the bottom left and tick **Let agents use efmig**.
+2. For Claude Code, click **Copy Claude Code command** and run the command in a terminal. It adds efmig for all your projects. For other agents that support MCP over HTTP, click **Copy JSON** and add it to their configuration.
+3. Start a new session of the agent, and keep efmig open while you use it.
+
+<img src="images/mcp-settings.png" width="49%" alt="MCP server settings"> <img src="images/mcp-script.png" width="49%" alt="Main window after an agent generated a script">
+
+Then ask for what you need, for example "create a migration for my changes with efmig and review the SQL".
 
 - The agent works with the open window, which shows its log and lets you cancel. Scripts go to the agent; the window offers to open the last one.
 - One action runs at a time, whether you or an agent started it. Agents cannot start one while you edit a profile.
