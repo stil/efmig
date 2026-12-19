@@ -202,9 +202,10 @@ impl McpPanel {
     }
 }
 
+/// For all projects of the user. Otherwise it would only apply to the folder it is run in.
 fn claude_command(url: &str, token: &str) -> String {
     format!(
-        "claude mcp add --transport http efmig {url} --header \"Authorization: Bearer {token}\""
+        "claude mcp add --scope user --transport http efmig {url} --header \"Authorization: Bearer {token}\""
     )
 }
 
