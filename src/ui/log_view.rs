@@ -91,6 +91,7 @@ mod tests {
     use egui_kittest::Harness;
 
     use super::*;
+    use crate::ui::drag_outside::DragOutside;
 
     fn long_log(count: usize) -> LogView {
         let mut log = LogView::default();
@@ -227,5 +228,33 @@ mod tests {
         };
         let (short, long) = (vertices(500), vertices(20_000));
         assert!(long < short * 2, "{short} vs {long}");
+    }
+
+    #[test]
+    fn the_scroll_bar_follows_the_pointer_out_of_the_window() {
+        use egui_kittest::kittest::Queryable as _;
+        let scrolled = |leave: bool| {
+            let mut log = long_log(60);
+            log.push(Level::Info, &"x".repeat(600));
+            let mut harness = harness(log);
+            harness.ctx.add_plugin(DragOutside::default());
+            harness.run();
+            let inside = 587.0;
+            harness.drag_at(pos2(14.0, inside));
+            harness.step();
+            for i in 0..20 {
+                if leave && i == 5 {
+                    harness.event(Event::PointerGone);
+                    harness.step();
+                }
+                let y = if leave && i >= 5 { 620.0 } else { inside };
+                harness.hover_at(pos2(14.0 + 5.0 * i as f32, y));
+                harness.step();
+            }
+            -harness.get_by_label("Log").rect().left()
+        };
+        let expected = scrolled(false);
+        assert!(expected > 100.0, "{expected}");
+        assert_eq!(scrolled(true), expected);
     }
 }
