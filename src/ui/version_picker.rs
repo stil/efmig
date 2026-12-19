@@ -6,6 +6,8 @@ use eframe::egui::{Context, Id, Popup, PopupCloseBehavior, RectAlign, ScrollArea
 
 use crate::nuget;
 
+/// How many major versions get a button. More would not fit on one line.
+const MAJORS: usize = 4;
 const LIST_HEIGHT: f32 = 260.0;
 
 /// Kept in egui's memory, so that every editor opened until the app quits can use it.
@@ -61,6 +63,15 @@ impl VersionPicker {
     }
 
     fn list(&mut self, ui: &mut Ui, versions: &[String], value: &mut String) {
+        ui.horizontal(|ui| {
+            for (major, latest) in nuget::latest_per_major(versions).into_iter().take(MAJORS) {
+                let button = ui.button(format!("{major}.x"));
+                if button.on_hover_text(format!("Use {latest}")).clicked() {
+                    latest.clone_into(value);
+                    ui.close();
+                }
+            }
+        });
         ui.add(
             TextEdit::singleline(&mut self.filter)
                 .desired_width(f32::INFINITY)
@@ -156,5 +167,29 @@ mod tests {
         harness.run();
         assert_eq!(harness.state(), "10.0.0-rc.1");
         assert!(harness.query_by_label("10.0.1").is_none(), "closes");
+    }
+
+    #[test]
+    fn a_major_version_button_picks_its_latest() {
+        let mut picker = VersionPicker::new("majors");
+        let id = picker.id();
+        let mut harness = Harness::new_ui_state(
+            move |ui, value: &mut String| picker.show(ui, value),
+            "9.0.1".to_owned(),
+        );
+        let versions = ["11.0.0-rc.1", "10.0.2", "10.0.1", "9.0.1"].map(str::to_owned);
+        harness
+            .ctx
+            .data_mut(|data| data.insert_temp(id, Versions::Loaded(versions.into())));
+        harness.get_by_label("…").click();
+        harness.run();
+        assert!(
+            harness.query_by_label("11.x").is_none(),
+            "no stable version"
+        );
+        harness.get_by_label("10.x").click();
+        harness.run();
+        assert_eq!(harness.state(), "10.0.2");
+        assert!(harness.query_by_label("10.x").is_none(), "closes");
     }
 }
