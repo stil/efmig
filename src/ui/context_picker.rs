@@ -1,13 +1,11 @@
 //! A button that builds the project and lists the DbContexts in it.
 
-use std::{
-    sync::mpsc::{self, Receiver, TryRecvError},
-    thread::{self, JoinHandle},
-};
+use std::thread::JoinHandle;
 
 use eframe::egui::{Button, Context, Popup, PopupCloseBehavior, RectAlign, ScrollArea, Ui};
 
-use crate::{actions, process::CancelToken, profile::Profile};
+use super::background::Background;
+use crate::{actions, profile::Profile};
 
 const WIDTH: f32 = 380.0;
 const LIST_HEIGHT: f32 = 260.0;
@@ -23,25 +21,13 @@ pub struct ContextPicker {
 enum State {
     #[default]
     Unknown,
-    Building(Build),
+    Building(Background<Vec<String>>),
     Built(Result<Vec<String>, String>),
 }
 
-/// Cancelled when dropped.
-struct Build {
-    result: Receiver<Result<Vec<String>, String>>,
-    cancel: CancelToken,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Drop for Build {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-    }
-}
-
 impl ContextPicker {
-    pub fn show(&mut self, ui: &mut Ui, project: Profile, value: &mut String) {
+    /// `busy` when something else is building the project.
+    pub fn show(&mut self, ui: &mut Ui, project: Profile, busy: bool, value: &mut String) {
         if self.project != project {
             self.project = project;
             self.state = State::Unknown;
@@ -54,9 +40,13 @@ impl ContextPicker {
             .as_ref()
             .is_some_and(|path| !path.is_empty());
         let button = ui
-            .add_enabled(has_project, Button::new("…"))
+            .add_enabled(has_project && !busy, Button::new("…"))
             .on_hover_text("Build the project and list its DbContexts")
-            .on_disabled_hover_text("Choose the .csproj file first");
+            .on_disabled_hover_text(if busy {
+                "Wait for the connection test"
+            } else {
+                "Choose the .csproj file first"
+            });
         if button.clicked() && matches!(self.state, State::Unknown) {
             self.build(ui);
         }
@@ -88,42 +78,30 @@ impl ContextPicker {
             });
     }
 
+    pub fn is_building(&self) -> bool {
+        matches!(self.state, State::Building(_))
+    }
+
     /// Cancels the build. The thread ends soon after.
     pub fn stop(self) -> Option<JoinHandle<()>> {
         match self.state {
-            State::Building(mut build) => build.thread.take(),
+            State::Building(build) => build.stop(),
             _ => None,
         }
     }
 
     fn build(&mut self, ctx: &Context) {
-        let (tx, result) = mpsc::channel();
-        let cancel = CancelToken::default();
-        let thread = thread::spawn({
-            let (ctx, cancel, project) = (ctx.clone(), cancel.clone(), self.project.clone());
-            move || {
-                // Fails only if the editor is already closed.
-                let _ = tx.send(actions::list_contexts(&project, &cancel));
-                ctx.request_repaint();
-            }
-        });
-        self.state = State::Building(Build {
-            result,
-            cancel,
-            thread: Some(thread),
-        });
+        let project = self.project.clone();
+        self.state = State::Building(Background::start(ctx, move |cancel| {
+            actions::list_contexts(&project, cancel)
+        }));
     }
 
     fn receive(&mut self) {
-        let State::Building(build) = &self.state else {
-            return;
-        };
-        match build.result.try_recv() {
-            Ok(result) => self.state = State::Built(result),
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => {
-                self.state = State::Built(Err("Listing the DbContexts failed.".into()));
-            }
+        if let State::Building(build) = &self.state
+            && let Some(result) = build.poll()
+        {
+            self.state = State::Built(result);
         }
     }
 }
@@ -176,7 +154,7 @@ mod tests {
             state: State::Built(Ok(vec!["App.One".into(), "App.Two".into()])),
         };
         let mut harness = Harness::new_ui_state(
-            move |ui, value: &mut String| picker.show(ui, project("a.csproj"), value),
+            move |ui, value: &mut String| picker.show(ui, project("a.csproj"), false, value),
             String::new(),
         );
         harness.get_by_label("…").click();
@@ -190,19 +168,21 @@ mod tests {
     #[test]
     fn needs_a_project() {
         let mut picker = ContextPicker::default();
-        let harness = Harness::new_ui(move |ui| picker.show(ui, project(""), &mut String::new()));
+        let harness =
+            Harness::new_ui(move |ui| picker.show(ui, project(""), false, &mut String::new()));
         assert!(harness.get_by_label("…").accesskit_node().is_disabled());
     }
 
     #[test]
     fn another_project_cancels_the_build_and_forgets_the_result() {
-        let (_tx, result) = mpsc::channel();
-        let cancel = CancelToken::default();
-        let build = Build {
-            result,
-            cancel: cancel.clone(),
-            thread: None,
-        };
+        let (tx, cancelled) = std::sync::mpsc::channel();
+        let build = Background::start(&Context::default(), move |cancel| {
+            while !cancel.is_cancelled() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            tx.send(()).unwrap();
+            Ok(Vec::new())
+        });
         let mut picker = ContextPicker {
             project: project("a.csproj"),
             state: State::Building(build),
@@ -210,13 +190,14 @@ mod tests {
         let mut path = "a.csproj";
         let mut show = |path: &str| {
             let picker = &mut picker;
-            let _ = Harness::new_ui(|ui| picker.show(ui, project(path), &mut String::new()));
+            let _ = Harness::new_ui(|ui| picker.show(ui, project(path), false, &mut String::new()));
             matches!(picker.state, State::Unknown)
         };
         assert!(!show(path));
-        assert!(!cancel.is_cancelled());
+        assert!(cancelled.try_recv().is_err());
         path = "b.csproj";
         assert!(show(path));
-        assert!(cancel.is_cancelled());
+        let wait = std::time::Duration::from_secs(5);
+        assert!(cancelled.recv_timeout(wait).is_ok());
     }
 }

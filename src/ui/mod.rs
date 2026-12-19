@@ -1,4 +1,6 @@
 mod app;
+mod background;
+mod connection_test;
 mod context_picker;
 mod fonts;
 mod highlight;

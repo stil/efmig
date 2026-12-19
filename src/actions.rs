@@ -5,7 +5,7 @@ use std::{cell::RefCell, fmt, fs, path::PathBuf};
 use serde::Deserialize;
 
 use crate::{
-    helper_project::HelperProject,
+    helper_project::{HelperProject, Main},
     process::{self, CancelToken, Stream},
     profile::Profile,
 };
@@ -123,8 +123,28 @@ pub fn list_contexts(
         db_context_full_name: None,
         ..profile.clone()
     };
+    explain(|send| Session::new(&profile, Main::Idle, cancel, send)?.contexts())
+}
+
+/// Builds the project and connects to the database the way `dotnet ef` would.
+pub fn test_connection(profile: &Profile, cancel: &CancelToken) -> std::result::Result<(), String> {
+    explain(|send| {
+        required(&profile.db_context_full_name, "DbContext full name")?;
+        Session::new(profile, Main::Connect, cancel, send)?.connect()
+    })
+}
+
+/// Puts the errors that `work` logs into the error it returns, along with EF Core packages that do
+/// not fit together. Those fail in ways that do not hint at the cause.
+fn explain<T>(work: impl FnOnce(&dyn Fn(Event)) -> Result<T>) -> std::result::Result<T, String> {
     let errors = RefCell::new(Vec::new());
-    let send = |event| {
+    let mismatch = RefCell::new(None);
+    let result = work(&|event| {
+        if let Event::Log(_, line) = &event
+            && let Some(found) = version_mismatch(line)
+        {
+            mismatch.replace(Some(found.to_owned()));
+        }
         if let Event::Log(Level::Error, line) = event {
             let line = line.trim().to_owned();
             // MSBuild repeats its errors in a summary.
@@ -132,13 +152,25 @@ pub fn list_contexts(
                 errors.borrow_mut().push(line);
             }
         }
-    };
-    let result = Session::new(&profile, cancel, &send).and_then(|mut session| session.contexts());
+    });
     result.map_err(|err| {
         let mut errors = errors.take();
         errors.push(err.to_string());
+        if let Some(mismatch) = mismatch.take() {
+            errors.push(format!(
+                "\nThe EF Core packages do not fit together, which may be the cause. Choose an \
+                 EntityFrameworkCore.Design version that matches your project.\n{mismatch}"
+            ));
+        }
         errors.join("\n")
     })
+}
+
+/// What NuGet says when a package is newer than another one allows.
+fn version_mismatch(line: &str) -> Option<&str> {
+    let (_, message) = line.split_once("warning NU1608: ")?;
+    // MSBuild adds the project in brackets.
+    Some(message.split(" [").next().unwrap_or(message).trim())
 }
 
 /// Runs `action` to completion. `Event::Finished` is always the last event sent.
@@ -150,7 +182,7 @@ pub fn execute(action: &Action, profile: &Profile, cancel: &CancelToken, send: &
     );
 
     let session = required(&profile.db_context_full_name, "DbContext full name")
-        .and_then(|()| Session::new(profile, cancel, send));
+        .and_then(|()| Session::new(profile, Main::Idle, cancel, send));
     let result = session.and_then(|mut session| {
         let result = session.perform(action);
         if let Err(err) = session.helper.delete() {
@@ -187,13 +219,18 @@ struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
-    fn new(profile: &'a Profile, cancel: &'a CancelToken, send: &'a dyn Fn(Event)) -> Result<Self> {
+    fn new(
+        profile: &'a Profile,
+        main: Main,
+        cancel: &'a CancelToken,
+        send: &'a dyn Fn(Event),
+    ) -> Result<Self> {
         required(&profile.db_context_csproj_path, "DbContext .csproj path")?;
 
         let dotnet = process::find_dotnet().ok_or_else(|| {
             failed("Could not find 'dotnet'. Install the .NET SDK, or set DOTNET_ROOT to its location.")
         })?;
-        let helper = HelperProject::create(profile)
+        let helper = HelperProject::create(profile, main)
             .map_err(|err| failed(format!("Could not create the helper project: {err}")))?;
         Ok(Self {
             profile,
@@ -221,6 +258,22 @@ impl<'a> Session<'a> {
                 self.create(name)?;
                 self.script(ScriptMode::ApplyLast)
             }
+        }
+    }
+
+    fn connect(&mut self) -> Result {
+        self.prepare()?;
+        let framework = self.profile.runtime_version.as_deref().unwrap_or_default();
+        let program = format!("bin/Debug/{}/HelperProject.dll", framework.trim());
+        let mut reason = Vec::new();
+        let result = self.run(&[&program], "connecting", &mut |stream, line| {
+            if stream == Stream::Stderr && !line.trim().is_empty() {
+                reason.push(line);
+            }
+        });
+        match result {
+            Err(Error::Failed(_)) if !reason.is_empty() => Err(failed(reason.join("\n"))),
+            result => result,
         }
     }
 
@@ -518,6 +571,15 @@ mod tests {
         assert_eq!(level(Stream::Stderr, warning), Level::Important);
         assert_eq!(level(Stream::Stdout, "    0 Error(s)"), Level::Info);
         assert_eq!(level(Stream::Stderr, "Boom"), Level::Error);
+    }
+
+    #[test]
+    fn finds_version_mismatches() {
+        let message = "Detected package version outside of dependency constraint: A 9.0.0 requires \
+                       B (>= 9.0.0 && <= 9.0.999) but version B 10.0.1 was resolved.";
+        let line = format!("/a/H.csproj : warning NU1608: {message} [/a/H.csproj]");
+        assert_eq!(version_mismatch(&line), Some(message));
+        assert_eq!(version_mismatch("/a : warning NU1903: Package 'x'"), None);
     }
 
     #[test]
