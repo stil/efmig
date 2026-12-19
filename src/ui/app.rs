@@ -1,14 +1,15 @@
 //! The main window.
 
 use std::{
+    path::Path,
     sync::mpsc::{self, Receiver},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use eframe::egui::{
-    self, Button, CentralPanel, ComboBox, Context, Frame, Label, Layout, OpenUrl, Panel, RichText,
-    TextEdit, Ui, ViewportCommand, vec2,
+    self, Button, CentralPanel, ComboBox, Context, FontId, Frame, Label, Layout, OpenUrl, Panel,
+    RichText, TextEdit, Ui, ViewportCommand, vec2,
 };
 
 use super::{
@@ -20,7 +21,7 @@ use super::{
 use crate::{
     actions::{self, Action, Event, Level, ScriptMode},
     process::CancelToken,
-    profile::ProfileStore,
+    profile::{Profile, ProfileStore},
 };
 
 const PROJECT_URL: &str = "https://github.com/stil/efmig";
@@ -188,8 +189,8 @@ impl EfmigApp {
                 ));
             }
 
-            if let Some(job) = &self.job {
-                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(job) = &self.job {
                     let cancelling = job.cancel.is_cancelled();
                     if ui.add_enabled(!cancelling, Button::new("Cancel")).clicked() {
                         job.cancel.cancel();
@@ -198,8 +199,13 @@ impl EfmigApp {
                     let seconds = job.started.elapsed().as_secs();
                     ui.add(Label::new(format!("{title}… {seconds}s")).truncate());
                     ui.spinner();
-                });
-            }
+                }
+                if let Some(i) = self.selected {
+                    ui.with_layout(Layout::top_down(egui::Align::Min), |ui| {
+                        summary(ui, &self.store.profiles()[i]);
+                    });
+                }
+            });
         });
     }
 
@@ -311,6 +317,45 @@ impl EfmigApp {
     }
 }
 
+/// Two small lines, centred on the buttons next to them.
+fn summary(ui: &mut Ui, profile: &Profile) {
+    const MIN_WIDTH: f32 = 120.0;
+    const FONT_SIZE: f32 = 11.0;
+    if ui.available_width() < MIN_WIDTH {
+        return;
+    }
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let line = ui.fonts_mut(|fonts| fonts.row_height(&FontId::proportional(FONT_SIZE)));
+    ui.add_space((ui.spacing().interact_size.y / 2.0 - line).max(0.0));
+    let home = std::env::home_dir();
+    let [context, project] = summary_lines(profile, home.as_deref());
+    ui.add(Label::new(RichText::new(context).size(FONT_SIZE).strong()).truncate());
+    ui.add(Label::new(RichText::new(project).size(FONT_SIZE)).truncate());
+}
+
+/// The DbContext with the .NET version, and the project. The name of the project file comes before
+/// its folder, because the end is cut off when there is no room.
+fn summary_lines(profile: &Profile, home: Option<&Path>) -> [String; 2] {
+    fn text<'a>(value: &'a Option<String>, missing: &'a str) -> &'a str {
+        let value = value.as_deref().unwrap_or_default().trim();
+        if value.is_empty() { missing } else { value }
+    }
+    let context = text(&profile.db_context_full_name, "No DbContext");
+    let framework = text(&profile.runtime_version, "no .NET version");
+    let path = text(&profile.db_context_csproj_path, "No .csproj file");
+    let project = match (Path::new(path).file_name(), Path::new(path).parent()) {
+        (Some(file), Some(dir)) if dir != Path::new("") => {
+            let dir = match home.and_then(|home| dir.strip_prefix(home).ok()) {
+                Some(rest) => Path::new("~").join(rest),
+                None => dir.to_owned(),
+            };
+            format!("{} in {}", file.display(), dir.display())
+        }
+        _ => path.to_owned(),
+    };
+    [format!("{context} · {framework}"), project]
+}
+
 fn window_rect(ui: &Ui) -> Option<egui::Rect> {
     ui.input(|i| i.viewport().outer_rect)
 }
@@ -355,5 +400,35 @@ impl eframe::App for EfmigApp {
                 thread::sleep(Duration::from_millis(20));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summarises_a_profile() {
+        let lines = |path: &str| {
+            let profile = Profile {
+                db_context_full_name: Some("App.Db".into()),
+                runtime_version: Some("net10.0".into()),
+                db_context_csproj_path: Some(path.into()),
+                ..Profile::default()
+            };
+            summary_lines(&profile, Some(Path::new("/home/me")))
+        };
+        assert_eq!(lines("/src/App/App.csproj")[0], "App.Db · net10.0");
+        assert_eq!(lines("/src/App/App.csproj")[1], "App.csproj in /src/App");
+        let in_home = Path::new("~").join("App");
+        assert_eq!(
+            lines("/home/me/App/App.csproj")[1],
+            format!("App.csproj in {}", in_home.display())
+        );
+        assert_eq!(lines("App.csproj")[1], "App.csproj");
+        assert_eq!(
+            summary_lines(&Profile::default(), None),
+            ["No DbContext · no .NET version", "No .csproj file"]
+        );
     }
 }
