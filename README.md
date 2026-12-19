@@ -1,90 +1,69 @@
 # efmig
 
-This is a multi-platform (Windows, macOS, Linux) GUI application that makes working with Entity Framework Core migrations easier.
+A small native app for macOS, Windows and Linux that makes working with Entity Framework Core migrations easier.
+Written in Rust with [egui](https://github.com/emilk/egui).
 
-[![build](https://github.com/stil/efmig/actions/workflows/build.yml/badge.svg)](https://github.com/stil/efmig/actions/workflows/build.yml)
-
-![alt text](images/main.png)
-
+![Main window](images/main.png)
 
 Why you should use it:
-* You'll no longer need to remember `dotnet ef` commands syntax for creating, removing and generating migration scripts.
-* Dependency on `Microsoft.EntityFrameworkCore.Design` can be dropped inside your project.
-* You can remove `IDesignTimeDbContextFactory<TDbContext>` implementations from your project.
+* No need to remember the `dotnet ef` syntax for creating and removing migrations and generating scripts.
+* Your project does not need a reference to `Microsoft.EntityFrameworkCore.Design`.
+* Your project does not need `IDesignTimeDbContextFactory<TDbContext>` implementations.
 
-**Important**: This tool **does not** apply migrations on your database. It's designed to be non-destructive and you're expected to generate migration script, review it and run it manually in database client of your choice.
+**Important**: this tool **does not** apply migrations to your database. Generate a script, review it, and run it in the database client of your choice.
+
+## Requirements
+
+The .NET SDK that your project uses. efmig looks for `dotnet` on `PATH`, in `DOTNET_ROOT`, and in the standard install locations.
 
 ## Configuration
 
-1. Download binaries for your platform from Releases page and launch the `efmig` executable.
-2. Click `[+]` button to create a new configuration profile.
-3. Fill configuration values
-   - Profile name: this is a label of your choice for configuration profile.
-   - dotnet-ef version: See [NuGet page](https://www.nuget.org/packages/dotnet-ef/#versions-body-tab) for available versions. Enter version matching your project.
-   - Microsoft.EntityFrameworkCore.Design version: See [NuGet page](https://www.nuget.org/packages/Microsoft.EntityFrameworkCore.Design/#versions-body-tab) for available versions.
-   - Target framework version: See [this reference table](https://learn.microsoft.com/en-us/dotnet/standard/frameworks#supported-target-frameworks) for available versions.
-   - Migrations directory. Enter a path relative to location of C# project where DbContext exists. Default value is `Migrations`.
-   - DbContext .csproj path: pick the path of C# project that holds your DbContext class.
-   - DbContext fully qualified name: this is a full class name of DbContext, for example `MyApp.MyDbContext`.
-   - DbContext configuration: you can use either the Visual Builder or Custom Code mode. See [explanation below](#dbcontext-configuration).
-4. Save profile.
+Click **New** and fill in the profile:
 
-### DbContext configuration
+| Field | Meaning |
+| --- | --- |
+| Profile name | Any label you like |
+| dotnet-ef version | A [published version](https://www.nuget.org/packages/dotnet-ef/) that matches your project |
+| EntityFrameworkCore.Design version | A [published version](https://www.nuget.org/packages/Microsoft.EntityFrameworkCore.Design/) that matches your project |
+| Target framework version | For example `net10.0` |
+| Migrations directory | Relative to the project that holds the DbContext. Defaults to `Migrations` |
+| DbContext .csproj path | The project that holds the DbContext |
+| DbContext fully qualified name | For example `MyApp.MyDbContext` |
+| Configuration mode | **Visual Builder** generates the code from connection details. **Custom Code** lets you write C# yourself, with `optionsBuilder` available |
 
-You have two options for configuring your database connection:
+Custom code for MySQL, for example:
 
-#### Visual Builder (Recommended)
-
-The Visual Builder provides a user-friendly interface to configure your connection:
-1. Select "Visual Builder" mode in the Configuration Mode section.
-2. Choose your database provider from the dropdown (PostgreSQL, MySQL, SQL Server, or SQLite).
-3. Either:
-   - Fill in individual connection fields (Server, Port, Database, Username, Password), or
-   - Check "Use connection string directly" and paste your connection string.
-4. The generated C# code will be shown in real-time in the preview box.
-
-The Visual Builder automatically generates the correct connection code for your selected database provider with proper defaults.
-
-#### Custom Code
-
-If you prefer to write the configuration code manually:
-1. Select "Custom Code" mode.
-2. Write your configuration code directly using C# syntax.
-
-The `optionsBuilder` variable of type `DbContextBuilder<TYourDbContext>` is available for you to configure.
-
-Postgres example:
-```csharp
-var connectionString = "Host=myserver;Username=mylogin;Password=mypass;Database=mydatabase";
-optionsBuilder.UseNpgsql(connectionString);
-```
-
-MySQL example:
 ```csharp
 var connectionString = "server=localhost;user=myuser;password=mypassword;database=mydb;";
 var serverVersion = ServerVersion.AutoDetect(connectionString);
 optionsBuilder.UseMySql(connectionString, serverVersion);
 ```
 
-## Usage
-You can invoke one of the following actions:
-- Create a new migration. Specify its name beforehand and click `[+]` button on the right.
-- General actions:
-  - List migrations. This action does nothing but lists already existing migrations.
-  - Generate full migration script. This action opens default text editor with SQL code of all migrations for you to review.
-  - Generate unapplied migration script. This action generates SQL script for only the migrations that haven't been applied yet.
-  - Generate optimized model.
-- Last migration actions:
-  - Remove from code. This action removes most recent migration from **the code**. Nothing will happen on the actual database. Will fail if the migration is already applied on database - in that case, use "Generate rollback script" action first.
-  - Recreate and generate script. This action recreates the last migration and generates a SQL script for you to review and manually apply.
-  - Generate apply script. This actions generates SQL script of last migration for you to review and manually apply.
-  - Generate rollback script. This action generates SQL script that rolls back last migration for you to review and manually apply.
+Profiles are stored, passwords included, as plain text in `~/efmig.json`. The .NET version of efmig uses the same file and format. Set `EFMIG_CONFIG` to use a different file.
 
+## Actions
 
-## Other screenshots
+- **Create and generate script**: adds a migration with the given name and shows the SQL that applies it.
+- **List migrations**
+- **Generate full migration script**: the SQL of all migrations.
+- **Generate unapplied migration script**: the SQL of migrations that are not applied yet. Needs access to the database.
+- **Generate optimized model**: runs `dotnet ef dbcontext optimize`.
+- **Remove from code**: removes the last migration from the code, not from the database. Fails if it is already applied; use the rollback script first.
+- **Recreate and generate script**: removes the last migration, adds it again under the given name, and shows the SQL that applies it.
+- **Generate apply script** and **Generate rollback script**: the SQL that applies or reverts the last migration.
 
-#### Profile configuration
-![alt text](images/profile-settings.png)
+Scripts open in a window of their own:
 
-#### Migration script output
-![alt text](images/migration-script.png)
+![Migration script](images/migration-script.png)
+
+## Development
+
+```sh
+cargo run
+cargo test                                  # no .NET needed
+cargo test --test dotnet_ef -- --ignored    # against a real EF Core project
+cargo build --release
+scripts/bundle-macos.sh target/release/efmig
+```
+
+With `cargo run --features inspection` and `EGUI_INSPECTION=1`, the running app can be driven with [egui_mcp](https://crates.io/crates/egui_mcp).
