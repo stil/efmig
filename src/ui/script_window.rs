@@ -7,10 +7,13 @@ use eframe::egui::{
     epaint::text::LayoutJob,
 };
 
-use super::line_view::{LineView, Lines, Options};
+use super::{
+    highlight,
+    line_view::{LineView, Lines, Options},
+};
 use crate::{
     actions::Script,
-    sql::{self, State, Token},
+    syntax::sql::{self, State},
 };
 
 pub struct ScriptWindow {
@@ -147,7 +150,7 @@ impl Lines for SqlLines {
         };
         job.wrap.max_width = f32::INFINITY;
         sql::tokenize(text, *state, |token, run| {
-            let format = TextFormat::simple(font.clone(), token_color(token, self.dark));
+            let format = TextFormat::simple(font.clone(), highlight::color(token, self.dark));
             job.append(run, 0.0, format);
         });
         if text.is_empty() {
@@ -155,19 +158,6 @@ impl Lines for SqlLines {
         }
         job
     }
-}
-
-fn token_color(token: Token, dark: bool) -> Color32 {
-    let (on_dark, on_light) = match token {
-        Token::Plain => (0xD4D4D4, 0x24292F),
-        Token::Keyword => (0x6CB6FF, 0x0550AE),
-        Token::String => (0xE0A67C, 0x953800),
-        Token::Identifier => (0x9CDCB0, 0x116329),
-        Token::Number => (0xD2A8FF, 0x8250DF),
-        Token::Comment => (0x8B949E, 0x6E7781),
-    };
-    let [_, r, g, b] = u32::to_be_bytes(if dark { on_dark } else { on_light });
-    Color32::from_rgb(r, g, b)
 }
 
 fn file_stem(title: &str) -> String {

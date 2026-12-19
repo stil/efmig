@@ -1,14 +1,6 @@
 //! A small line-based SQL tokenizer for highlighting.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Token {
-    Plain,
-    Keyword,
-    String,
-    Identifier,
-    Number,
-    Comment,
-}
+use super::Token;
 
 /// What a line starts inside of. Strings and block comments can span lines.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

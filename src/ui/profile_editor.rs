@@ -4,9 +4,10 @@ use std::path::Path;
 
 use eframe::egui::{
     self, Button, CentralPanel, Color32, ComboBox, Frame, Id, Key, Panel, Popup, Pos2, Rect,
-    RichText, ScrollArea, TextEdit, Ui, Vec2, ViewportBuilder, ViewportId, pos2,
+    RichText, ScrollArea, TextBuffer, TextEdit, Ui, Vec2, ViewportBuilder, ViewportId, pos2,
 };
 
+use super::highlight;
 use crate::{
     codegen::{Connection, Provider},
     profile::Profile,
@@ -204,9 +205,14 @@ impl ProfileEditor {
             self.visual_builder(ui);
         } else {
             let label = ui.label("DbContext configuration code");
+            let mut layouter = |ui: &Ui, code: &dyn TextBuffer, wrap_width: f32| {
+                let job = highlight::csharp(ui, code.as_str(), wrap_width);
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
+            };
             ui.add(
                 TextEdit::multiline(&mut self.config_code)
                     .code_editor()
+                    .layouter(&mut layouter)
                     .desired_rows(8)
                     .desired_width(f32::INFINITY),
             )
@@ -255,7 +261,8 @@ impl ProfileEditor {
             .fill(ui.visuals().extreme_bg_color)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.add(egui::Label::new(RichText::new(self.generated_code()).monospace()).wrap());
+                let code = self.generated_code();
+                ui.label(highlight::csharp(ui, &code, ui.available_width()));
             });
     }
 
