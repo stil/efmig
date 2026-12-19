@@ -2,6 +2,7 @@ mod app;
 mod background;
 mod connection_test;
 mod context_picker;
+mod drag_outside;
 mod fonts;
 mod highlight;
 mod line_layout;

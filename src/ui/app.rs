@@ -13,6 +13,7 @@ use eframe::egui::{
 };
 
 use super::{
+    drag_outside::DragOutside,
     fonts,
     log_view::LogView,
     profile_editor::{Outcome, ProfileEditor},
@@ -50,6 +51,7 @@ struct Job {
 impl EfmigApp {
     pub fn new(ctx: &Context, store: ProfileStore) -> Self {
         fonts::install(ctx);
+        ctx.add_plugin(DragOutside::default());
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = vec2(8.0, 8.0);
             style.spacing.button_padding = vec2(10.0, 6.0);
