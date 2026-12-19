@@ -1,4 +1,5 @@
 mod app;
+mod fonts;
 mod line_view;
 mod log_view;
 mod profile_editor;

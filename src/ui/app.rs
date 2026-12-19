@@ -12,6 +12,7 @@ use eframe::egui::{
 };
 
 use super::{
+    fonts,
     log_view::LogView,
     profile_editor::{Outcome, ProfileEditor},
     script_window::ScriptWindow,
@@ -47,6 +48,7 @@ struct Job {
 
 impl EfmigApp {
     pub fn new(ctx: &Context, store: ProfileStore) -> Self {
+        fonts::install(ctx);
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = vec2(8.0, 8.0);
             style.spacing.button_padding = vec2(10.0, 6.0);
