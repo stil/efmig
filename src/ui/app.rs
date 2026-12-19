@@ -2,7 +2,10 @@
 
 use std::{
     path::Path,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -16,13 +19,15 @@ use super::{
     drag_outside::DragOutside,
     fonts,
     log_view::LogView,
+    mcp_panel::McpPanel,
     profile_editor::{Outcome, ProfileEditor},
     script_window::ScriptWindow,
 };
 use crate::{
-    actions::{self, Action, Event, Level, ScriptMode},
-    process::CancelToken,
+    actions::{self, Action, Event, Level, Script, ScriptMode},
+    mcp::Command,
     profile::{Profile, ProfileStore},
+    run::{Run, Runs},
 };
 
 const PROJECT_URL: &str = "https://github.com/stil/efmig";
@@ -38,14 +43,17 @@ pub struct EfmigApp {
     editor: Option<ProfileEditor>,
     scripts: Vec<ScriptWindow>,
     scripts_opened: u64,
+    /// Made by an agent. Opening a window for it would interrupt the user.
+    agent_script: Option<Script>,
+    runs: Runs,
+    runs_started: u64,
+    mcp: McpPanel,
 }
 
 /// An action running on its own thread.
 struct Job {
-    title: String,
-    started: Instant,
+    run: Arc<Run>,
     events: Receiver<Event>,
-    cancel: CancelToken,
     thread: JoinHandle<()>,
 }
 
@@ -73,7 +81,9 @@ impl EfmigApp {
                 ),
             ),
         }
+        let runs = Runs::default();
         Self {
+            mcp: McpPanel::new(ctx, store.path(), runs.clone()),
             store,
             selected: None,
             migration_name: String::new(),
@@ -82,6 +92,9 @@ impl EfmigApp {
             editor: None,
             scripts: Vec::new(),
             scripts_opened: 0,
+            agent_script: None,
+            runs,
+            runs_started: 0,
         }
     }
 
@@ -93,31 +106,101 @@ impl EfmigApp {
         self.log.text()
     }
 
-    fn start(&mut self, ctx: &Context, action: Action) {
-        let Some(profile) = self.selected.map(|i| self.store.profiles()[i].clone()) else {
-            return;
-        };
+    fn start(&mut self, ctx: &Context, action: Action, profile: Profile, by_agent: bool) {
         self.log.clear();
+        self.agent_script = None;
+        self.runs_started += 1;
+        let run = Arc::new(Run::new(
+            self.runs_started,
+            action.title(),
+            &profile,
+            by_agent,
+        ));
+        if by_agent {
+            let text = format!("Started by an agent, with profile '{}'.", run.profile);
+            self.log.push(Level::Important, &text);
+        }
         let (tx, events) = mpsc::channel();
-        let cancel = CancelToken::default();
-        let title = action.title();
         let thread = thread::spawn({
-            let (ctx, cancel) = (ctx.clone(), cancel.clone());
+            let (ctx, run) = (ctx.clone(), run.clone());
             move || {
-                actions::execute(&action, &profile, &cancel, &|event| {
-                    // Fails only if the window is already gone.
-                    let _ = tx.send(event);
+                actions::execute(&action, &profile, &run.cancel, &|event| {
+                    // Fails only if the window is already gone. Sent before it is recorded, so that
+                    // an agent that sees the end of a run can start the next one.
+                    let _ = tx.send(event.clone());
+                    run.record(event);
                     ctx.request_repaint();
                 });
             }
         });
+        self.runs.add(run.clone());
         self.job = Some(Job {
-            title,
-            started: Instant::now(),
+            run,
             events,
-            cancel,
             thread,
         });
+    }
+
+    fn receive_commands(&mut self, ctx: &Context) {
+        while let Some(command) = self.mcp.next_command() {
+            // The last run may have ended since.
+            self.receive_events();
+            match command {
+                Command::Profiles(reply) => {
+                    let _ = reply.send(self.store.profiles().to_vec());
+                }
+                Command::Start {
+                    profile,
+                    action,
+                    reply,
+                } => {
+                    // The agent has been told that nothing was started.
+                    if reply.is_closed() {
+                        continue;
+                    }
+                    let started = self.start_for_agent(ctx, &profile, action);
+                    let _ = reply.send(started);
+                }
+            }
+        }
+    }
+
+    fn start_for_agent(
+        &mut self,
+        ctx: &Context,
+        name: &str,
+        action: Action,
+    ) -> Result<Arc<Run>, String> {
+        if let Some(Job { run, .. }) = &self.job {
+            return Err(format!(
+                "efmig is busy with run {}: {}. Wait for it with get_run.",
+                run.id, run.title
+            ));
+        }
+        if self.editor.is_some() {
+            return Err(
+                "The user is editing a profile in efmig. Try again when they are done.".into(),
+            );
+        }
+        let mut found = self
+            .store
+            .profiles()
+            .iter()
+            .filter(|profile| profile.display_name() == name);
+        let profile = match (found.next(), found.next()) {
+            (Some(profile), None) => profile.clone(),
+            (Some(_), Some(_)) => return Err(format!("Several profiles are named '{name}'.")),
+            (None, _) => {
+                return Err(format!(
+                    "There is no profile '{name}'. Call list_profiles for the names."
+                ));
+            }
+        };
+        self.start(ctx, action, profile, true);
+        self.job
+            .as_ref()
+            .map(|job| job.run.clone())
+            .ok_or_else(|| "The run did not start.".into())
     }
 
     fn receive_events(&mut self) {
@@ -126,12 +209,21 @@ impl EfmigApp {
         loop {
             match job.events.try_recv() {
                 Ok(Event::Log(level, text)) => self.log.push(level, &text),
+                Ok(Event::Script(script)) if job.run.by_agent => {
+                    self.agent_script = Some(script);
+                }
                 Ok(Event::Script(script)) => {
                     self.scripts_opened += 1;
                     self.scripts
                         .push(ScriptWindow::new(self.scripts_opened, script));
                 }
-                Ok(Event::Finished) | Err(mpsc::TryRecvError::Disconnected) => {
+                Ok(Event::Finished(_)) => {
+                    finished = true;
+                    break;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // Agents would wait for it forever.
+                    job.run.record(Event::Finished(actions::Outcome::Failed));
                     finished = true;
                     break;
                 }
@@ -194,12 +286,18 @@ impl EfmigApp {
 
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(job) = &self.job {
-                    let cancelling = job.cancel.is_cancelled();
+                    let cancelling = job.run.cancel.is_cancelled();
                     if ui.add_enabled(!cancelling, Button::new("Cancel")).clicked() {
-                        job.cancel.cancel();
+                        job.run.cancel.cancel();
                     }
-                    let title = if cancelling { "Cancelling" } else { &job.title };
-                    let seconds = job.started.elapsed().as_secs();
+                    let title = if cancelling {
+                        "Cancelling".to_owned()
+                    } else if job.run.by_agent {
+                        format!("Agent, '{}': {}", job.run.profile, job.run.title)
+                    } else {
+                        job.run.title.clone()
+                    };
+                    let seconds = job.run.started.elapsed().as_secs();
                     ui.add(Label::new(format!("{title}… {seconds}s")).truncate());
                     ui.spinner();
                 }
@@ -231,6 +329,9 @@ impl EfmigApp {
                         ui.open_url(OpenUrl::new_tab(PROJECT_URL));
                     }
                     ui.weak(VERSION);
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.mcp.button(ui);
+                    });
                 });
             });
 
@@ -287,9 +388,46 @@ impl EfmigApp {
             Action::Script(ScriptMode::RollbackLast)
         });
 
-        if let Some(action) = action {
-            self.start(ui.ctx(), action);
+        if let Some(action) = action
+            && let Some(i) = self.selected
+        {
+            let profile = self.store.profiles()[i].clone();
+            self.start(ui.ctx(), action, profile, false);
         }
+    }
+
+    /// Offers the script that an agent made.
+    fn agent_script(&mut self, ui: &mut Ui) {
+        let Some(script) = &self.agent_script else {
+            return;
+        };
+        let (mut open, mut dismiss) = (false, false);
+        Panel::bottom("agent script")
+            .frame(Frame::side_top_panel(ui.style()).inner_margin(10.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        dismiss = ui.button("Dismiss").clicked();
+                        open = ui.button("Open script").clicked();
+                        ui.with_layout(Layout::left_to_right(egui::Align::Center), |ui| {
+                            let text = format!("Made by an agent: {}", script.title);
+                            ui.add(Label::new(text).truncate());
+                        });
+                    });
+                });
+            });
+        if open && let Some(script) = self.agent_script.take() {
+            self.open_script(script);
+        }
+        if dismiss {
+            self.agent_script = None;
+        }
+    }
+
+    fn open_script(&mut self, script: Script) {
+        self.scripts_opened += 1;
+        self.scripts
+            .push(ScriptWindow::new(self.scripts_opened, script));
     }
 
     fn profile_editor(&mut self, ctx: &Context) {
@@ -367,8 +505,10 @@ fn window_rect(ui: &Ui) -> Option<egui::Rect> {
 }
 
 impl eframe::App for EfmigApp {
+    // Also called while the window is hidden, so agents do not depend on it being visible.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.receive_events();
+        self.receive_commands(ctx);
         if self.job.is_some() {
             // For the elapsed time.
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -384,19 +524,22 @@ impl eframe::App for EfmigApp {
             .exact_size(SIDEBAR_WIDTH)
             .frame(Frame::side_top_panel(ui.style()).inner_margin(12.0))
             .show(ui, |ui| self.sidebar(ui));
+        self.agent_script(ui);
         CentralPanel::default()
             .frame(Frame::NONE)
             .show(ui, |ui| self.log.show(ui));
 
         let ctx = ui.ctx().clone();
         self.profile_editor(&ctx);
+        self.mcp.show(&ctx);
         self.scripts.retain_mut(|script| script.show(&ctx));
     }
 
     fn on_exit(&mut self) {
+        self.mcp.stop();
         // Wait for what is running to stop, so that it can delete its helper project.
         let job = self.job.take().map(|job| {
-            job.cancel.cancel();
+            job.run.cancel.cancel();
             job.thread
         });
         let editor = self.editor.take().map(ProfileEditor::stop);

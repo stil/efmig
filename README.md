@@ -62,6 +62,18 @@ Scripts open in a window of their own:
 
 ![Migration script](images/migration-script.png)
 
+## Use from AI agents
+
+efmig has an [MCP](https://modelcontextprotocol.io) server, which lets agents such as Claude Code run the actions above. It is off by default. To turn it on, click **MCP: off** at the bottom left, tick **Let agents use efmig**, and copy the command or JSON that sets up your agent.
+
+- The agent works with the open window, which shows its log and lets you cancel. Scripts go to the agent; the window offers to open the last one.
+- One action runs at a time, whether you or an agent started it. Agents cannot start one while you edit a profile.
+- Agents see the name, project and versions of your profiles, but not the connection. Passwords from the profile are removed from the log that they get, unless shorter than 3 characters.
+- Agents cannot edit profiles.
+- Removing and recreating migrations is marked as destructive. Whether the agent asks you first depends on the agent.
+
+The server accepts connections from this computer only, and only with its token. The token is stored as plain text in `~/efmig.mcp.json`, next to the profiles. An agent that can read your files can also read the passwords in `~/efmig.json`.
+
 ## Development
 
 ```sh

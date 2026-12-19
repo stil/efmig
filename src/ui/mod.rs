@@ -8,6 +8,7 @@ mod highlight;
 mod line_layout;
 mod line_view;
 mod log_view;
+mod mcp_panel;
 mod profile_editor;
 mod script_window;
 mod version_picker;

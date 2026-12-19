@@ -80,7 +80,15 @@ pub struct Script {
 pub enum Event {
     Log(Level, String),
     Script(Script),
-    Finished,
+    Finished(Outcome),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Succeeded,
+    /// The log says why.
+    Failed,
+    Cancelled,
 }
 
 #[derive(Debug)]
@@ -195,15 +203,22 @@ pub fn execute(action: &Action, profile: &Profile, cancel: &CancelToken, send: &
     });
 
     log(Level::Info, "");
-    match result {
-        Ok(()) => log(Level::Info, "Finished operation."),
-        Err(Error::Cancelled) => log(Level::Important, "Operation cancelled."),
+    let outcome = match result {
+        Ok(()) => {
+            log(Level::Info, "Finished operation.");
+            Outcome::Succeeded
+        }
+        Err(Error::Cancelled) => {
+            log(Level::Important, "Operation cancelled.");
+            Outcome::Cancelled
+        }
         Err(Error::Failed(message)) => {
             log(Level::Error, &message);
             log(Level::Error, "Operation failed.");
+            Outcome::Failed
         }
-    }
-    send(Event::Finished);
+    };
+    send(Event::Finished(outcome));
 }
 
 /// One helper project, restored once and shared by all the steps of an action.
