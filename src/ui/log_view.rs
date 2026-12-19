@@ -87,7 +87,7 @@ impl Lines for LogLines {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use eframe::egui::{Event, Key, vec2};
+    use eframe::egui::{Event, Key, pos2, vec2};
     use egui_kittest::Harness;
 
     use super::*;
@@ -163,7 +163,7 @@ mod tests {
         app.key_press(Key::Home);
         let top = rendered(&mut app);
         assert!(top != after, "Home scrolls to the start");
-        let scrollbar = 20;
+        let scrollbar = 32;
         app.state_mut().push(Level::Error, "another line");
         let still_top = rendered(&mut app);
         let text = |image: &image::RgbaImage| {
@@ -180,5 +180,28 @@ mod tests {
             text(&top) == text(&still_top),
             "stays where the user scrolled to"
         );
+    }
+
+    #[test]
+    fn the_scroll_bar_reaches_past_the_window_edge() {
+        use egui_kittest::kittest::Queryable as _;
+        let moved = |from_right: f32| {
+            let mut harness = harness(long_log(1000));
+            harness.run();
+            let top = |harness: &Harness<'_, LogView>| harness.get_by_label("Log").rect().top();
+            let before = top(&harness);
+            // The harness puts a margin of its own around the log.
+            let x = harness.ctx.content_rect().right() - 8.0 - from_right;
+            // At the end of the log, so the handle is at the bottom.
+            harness.drag_at(pos2(x, 560.0));
+            harness.step();
+            harness.hover_at(pos2(x, 300.0));
+            harness.step();
+            harness.drop_at(pos2(x, 300.0));
+            harness.run();
+            top(&harness) != before
+        };
+        // Clicks closer to the edge go to macOS, which resizes the window.
+        assert!([7.0, 10.0, 14.0].into_iter().all(moved));
     }
 }
