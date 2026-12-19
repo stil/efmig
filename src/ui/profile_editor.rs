@@ -1,13 +1,13 @@
 //! The form for creating and editing profiles.
 
-use std::path::Path;
+use std::{path::Path, thread::JoinHandle};
 
 use eframe::egui::{
     self, Button, CentralPanel, Color32, ComboBox, Frame, Id, Key, Panel, Popup, Pos2, Rect,
     RichText, ScrollArea, TextBuffer, TextEdit, Ui, Vec2, ViewportBuilder, ViewportId, pos2,
 };
 
-use super::{highlight, version_picker::VersionPicker};
+use super::{context_picker::ContextPicker, highlight, version_picker::VersionPicker};
 use crate::{
     codegen::{Connection, Provider},
     profile::Profile,
@@ -44,6 +44,7 @@ pub struct ProfileEditor {
     migrations_dir: String,
     csproj_path: String,
     context_name: String,
+    context_picker: ContextPicker,
     config_code: String,
 
     use_visual_builder: bool,
@@ -83,6 +84,7 @@ impl ProfileEditor {
             migrations_dir: text(&profile.migrations_dir),
             csproj_path: text(&profile.db_context_csproj_path),
             context_name: text(&profile.db_context_full_name),
+            context_picker: ContextPicker::default(),
             config_code: text(&profile.db_context_config_code),
             use_visual_builder: profile.use_visual_builder,
             provider: profile
@@ -199,12 +201,14 @@ impl ProfileEditor {
                 .labelled_by(label);
             });
         });
-        text_row(
-            ui,
-            "DbContext fully qualified name",
-            &mut self.context_name,
-            "MyApp.MyDbContext",
-        );
+        row(ui, "DbContext fully qualified name", |ui, label| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let project = self.project();
+                self.context_picker
+                    .show(ui, project, &mut self.context_name);
+                text_field(ui, label, &mut self.context_name, "MyApp.MyDbContext");
+            });
+        });
 
         row(ui, "Configuration mode", |ui, _| {
             ui.radio_value(&mut self.use_visual_builder, true, "Visual Builder");
@@ -308,6 +312,23 @@ impl ProfileEditor {
             });
         });
         outcome
+    }
+
+    /// Stops what runs in the background. The thread ends soon after.
+    pub fn stop(self) -> Option<JoinHandle<()>> {
+        self.context_picker.stop()
+    }
+
+    /// What is needed to build the project, without any connection details.
+    fn project(&self) -> Profile {
+        let trimmed = |value: &str| Some(value.trim().to_owned());
+        Profile {
+            dotnet_ef_version: trimmed(&self.dotnet_ef_version),
+            ef_core_design_version: trimmed(&self.ef_core_design_version),
+            runtime_version: trimmed(&self.runtime_version),
+            db_context_csproj_path: trimmed(&self.csproj_path),
+            ..Profile::default()
+        }
     }
 
     fn pick_csproj(&self) -> Option<String> {

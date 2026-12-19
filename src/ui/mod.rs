@@ -1,4 +1,5 @@
 mod app;
+mod context_picker;
 mod fonts;
 mod highlight;
 mod line_view;

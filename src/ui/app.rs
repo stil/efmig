@@ -343,11 +343,15 @@ impl eframe::App for EfmigApp {
     }
 
     fn on_exit(&mut self) {
-        // Wait for the action to stop, so that it can delete its helper project.
-        if let Some(job) = self.job.take() {
+        // Wait for what is running to stop, so that it can delete its helper project.
+        let job = self.job.take().map(|job| {
             job.cancel.cancel();
-            let deadline = Instant::now() + Duration::from_secs(6);
-            while !job.thread.is_finished() && Instant::now() < deadline {
+            job.thread
+        });
+        let listing = self.editor.take().and_then(ProfileEditor::stop);
+        let deadline = Instant::now() + Duration::from_secs(6);
+        for thread in job.into_iter().chain(listing) {
+            while !thread.is_finished() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(20));
             }
         }
